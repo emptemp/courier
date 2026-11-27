@@ -2,7 +2,7 @@
 
 A self-hosted dashboard for tracking 5–10 parcels. A static page (`index.html`, `styles.css`, `app.js`) shows a lane per parcel. Live status comes from a small local Python service, `scraper/server.py`, which runs our carrier scrapers.
 
-**Carriers supported:** Austrian Post (post.at) only. The 17track integration was removed on purpose. Do not bring it back.
+**Carriers supported:** Austrian Post (post.at), DPD Austria (dpd.at) and DHL Paket Germany (dhl.de). DPD works against the live service, but its status mapping is only partly verified: see "Known gaps". DHL is **not verified end-to-end yet**: see "Known gaps". The 17track integration was removed on purpose. Do not bring it back.
 
 ## Layout
 
@@ -12,7 +12,9 @@ scraper/
   server.py            local HTTP service: serves the page + JSON API
   providers.py         carrier registry; turns raw results into one shared summary
   postat_tracker.py    post.at GraphQL client (the original scraper; unchanged)
-  test_postat_tracker.py, test_tracker_service.py   offline unittest suites
+  dhl_tracker.py       dhl.de client: calls the tracking app's JSON API (no browser)
+  dpd_tracker.py       dpd.at client: calls the mydpd.at parcel search endpoint (no browser)
+  test_postat_tracker.py, test_tracker_service.py, test_dhl_tracker.py, test_dpd_tracker.py   offline unittest suites
   requirements.txt     requests>=2.31 (server.py itself is stdlib only)
 .venv/                 local virtualenv (created per machine; git-ignored, not part of the code)
 .gitignore             ignores .venv/, __pycache__/, editor/OS junk
@@ -62,15 +64,18 @@ Gotchas:
 
 ```
 browser (app.js)
-   │  GET /api/carriers                           → [{id, name, pattern}]
+   │  GET /api/carriers                           → [{id, name, pattern, example, tracking_url}]
    │  GET /api/track?carrier=post.at&number=…     → summary JSON
    ▼
-server.py ──► providers.py ──► postat_tracker.py ──► https://api.post.at/sendungen/sv/graphql/public
+server.py ──► providers.py ──┬─► postat_tracker.py ──► https://api.post.at/sendungen/sv/graphql/public
+                             ├─► dhl_tracker.py    ──► https://www.dhl.de/int-verfolgen/data/{config,search}
+                             └─► dpd_tracker.py    ──► https://www.mydpd.at/jws.php/parcel/search
    └─ also serves index.html, app.js, styles.css (whitelisted files only)
 ```
 
 - **Refresh:** every page load calls `/api/track` once per parcel, in parallel. The **Refresh status** button does the same. If one lookup fails, that lane keeps its last known data and shows the error.
-- **Add parcel:** the carrier is chosen from `/api/carriers`. The tracking-number pattern comes from the server (`^[A-Za-z0-9]{6,30}$` for post.at), so validation lives in one place.
+- **Add parcel:** the carrier is chosen from `/api/carriers`. The tracking-number pattern comes from the server (`^[A-Za-z0-9]{6,30}$` for post.at, `^[0-9]{10,22}$` for dhl.de, `^[0-9]{14,20}$` for dpd.at), so validation lives in one place. The input placeholder shows the carrier's `example` number.
+- **Lane layout:** each parcel shows a name (click it to type; saved on blur or Enter, Escape undoes), then the tracking number, then the carrier name. The name is the `label` column, so it is saved like any other field. Clicking the carrier name opens the carrier's tracking page in a new tab. The URL comes from `tracking_url` in `/api/carriers` (`{number}` is replaced by the tracking number). The page only fills in the number; it does not hard-code any carrier URL.
 - **Summary contract** (`providers.summarise_*`): one dict with these keys: `carrier`, `carrier_name`, `tracking_number`, `found`, `retrieved_at`, `source_url`, `status`, `status_label`, `estimated_delivery` (YYYY-MM-DD), `sender`, `destination`, `last_event`, `last_location`, `last_event_time` (UTC ISO), `warnings`.
 - **Normalised `status`** is one of: `unknown`, `created`, `in_transit`, `out_for_delivery`, `ready_for_pickup`, `delivered`, `attention`, `exception`. `app.js` (`STATUS_VIEW`) maps each one to a progress stage and a colour. `status_label` holds the carrier's own wording and is shown instead when present.
 - **Not found** is a normal result (`found: false`), not an error. The lane then keeps its earlier details and shows a note.
@@ -102,17 +107,31 @@ From the project root, with the venv:
 
 Or from inside `scraper/`: `python -m unittest -v test_postat_tracker test_tracker_service`.
 
-Currently 38 tests. They are fully offline: the carrier lookup is stubbed, and the HTTP tests run the real `TrackerServer` on a random port. The front-end has no automated test in the repo. The logic and UI were checked with a throwaway Playwright + Node harness outside the project, so any front-end change needs a manual check in a browser.
+Currently 111 tests. They are fully offline: the carrier lookup is stubbed, the DHL and DPD clients get a fake session, and the HTTP tests run the real `TrackerServer` on a random port. The DHL fixtures are built from field names in DHL's app bundle, not captured from a live response. The DPD fixtures copy the shape of a live `parcel/search` response, with synthetic numbers and places. The front-end has no automated test in the repo. The logic and UI were checked with a throwaway Playwright + Node harness outside the project, so any front-end change needs a manual check in a browser.
 
 ## Adding a carrier
 
 1. In `scraper/providers.py`, write `summarise_<carrier>(result) -> dict` that returns `_summary(...)`. Map the carrier's status values to `STATUSES` yourself.
 2. Write a `_lookup_<carrier>(number)` that calls the scraper and wraps its errors in `CarrierError`.
-3. Add a `Carrier(id=..., name=..., number_pattern=..., lookup=...)` to `CARRIERS`. The page picks it up from `/api/carriers` with no front-end change.
+3. Add a `Carrier(id=..., name=..., number_pattern=..., lookup=..., tracking_url=..., example=...)` to `CARRIERS`. `tracking_url` is the carrier's tracking page with `{number}` where the number goes. The page picks it up from `/api/carriers` with no front-end change.
 4. Add offline tests, following `test_tracker_service.py`.
 
 ## Known gaps and cautions
 
+- **The DPD carrier link does not open the parcel.** `tracking_url` for dpd.at is `https://www.mydpd.at/webpaket`, the Austrian parcel page. Its search box takes the number only as typed input (a JavaScript form, no URL parameter was found), so the user pastes the number. Find a per-parcel URL before changing this. The post.at and DHL links use the same URLs the scrapers report as `source_url`. Those links were checked for HTTP 200 only, not opened in a logged-in or real browser.
+- **dpd.at: the parcel lookup lives on mydpd.at.** The search box on dpd.at redirects to `https://www.mydpd.at/` and drops the number. `dpd_tracker.py` makes the same POST the tracker page makes, to `https://www.mydpd.at/jws.php/parcel/search`, with the number as a JSON string. It is an unofficial endpoint, like post.at. On 2026-11-27 the VM got plain JSON with no captcha or bot check. If one appears, stop and report it, following the DHL rule: do not get past it.
+- **A 15-digit number from the user is not found, and that is deliberate.** DPD parcel numbers have 14 digits, and the site's own placeholder says so. For that 15-digit input, `parcel/search` answers with a *different* parcel, and `parcel/refresh` answers with nothing. The client never shows another parcel's data: it returns `found: false` with a warning. The 14-digit prefix of that number returns its own consistent data. **Which number is the real parcel is not known yet.** Compare it with the DPD receipt or the mydpd.at page in a normal browser.
+- **Some made-up numbers come back as found.** `00000000000000` and `99999999999999` return lifecycle data, but neighbouring numbers such as `08123456789090` (not found) and `08123456789091` (found) behave like real parcels. So a "found" answer for the all-zero or all-nines pattern may be placeholder data, and it is not proof of a real parcel.
+- **DPD's status mapping is partly verified.** Live responses showed lifecycle state 1 ("handed over to DPD") and state 2 ("on its way"), with `state.name` values ORDER_DATA, HANDOVER, DRIVER_PICKUP and ON_THE_WAY. Stage 5 = delivered, `state.delivered` = delivered, and `return`/`isRetoure` = returned are read from the page's JavaScript and are **not** seen on a real delivered or returned parcel. `out_for_delivery` and `ready_for_pickup` are not produced yet, because no verified signal exists for them.
+- **DPD sender and destination are usually empty** for a lookup without a login, the same as post.at. `source_url` is the tracker front page: DPD's per-parcel link was not verified.
+
+- **dhl.de does not work from this sandbox, and the cause is DHL's bot protection, not our parsing.** Checked on the Linux VM: the page's own search calls, run in headless Chromium, return 404 from DHL's Apache server, while `/config` and `/i18n` answer normally from envoy. Akamai's sensor script is loaded and its posts return `{"success": true}`, but the `_abck` cookie never leaves `~-1~` (unvalidated), and the parcel is not shown on the page. Our requests client gets the same kind of failure. The request headers match what the page sends, so the difference is the client's trust state with DHL. The user's own browser gets data for the same URL. Test that separates the two: run `python scraper/dhl_tracker.py <a real DHL number>` on a machine other than the VM. If it still fails there, only the official DHL API (below) is workable. Do not try to get past the bot check (for example by faking a browser fingerprint or copying session cookies); it is an access control.
+- **deutschepost.de is not a separate source.** Its tracking page (`/de/s/sendungsverfolgung.html`) embeds the same DHL app (`verfolgen.js`) and calls the same `/int-verfolgen/data` backend with `domain=deutschepost`. From the VM, its search call fails the same way (303 to the error page), and its config has no CSRF token in the body or cookies. Switching to it does not help.
+- **What the VM sees.** Every search number, including `123` and the reference parcel, gets a redirect to DHL's error page (HTTP 303 → `/de/toolbar/errors/fehlermeldung.html`) or a 404, so `/api/track?carrier=dhl.de` returns 502 from this machine. In headless Chromium, the default `HeadlessChrome` user agent got a different 404 decoy than a normal user agent. Keep that in mind when comparing results.
+- **dhl.de mapping is unverified.** `summarise_dhl` and the fixtures in `test_dhl_tracker.py` are built from DHL's app bundle. Once a live response is available (see the first bullet), compare it with them.
+- **DHL flow:** `GET /int-verfolgen/data/config` gives a CSRF token and session cookies. `GET /int-verfolgen/data/search?piececode=…&noRedirect=true&language=de` must send that token in the `verfolgen-CSRF-token` header. Redirects are not followed, so a failure shows as a 502 instead of silently hitting DHL's error page.
+- **DHL status mapping is a guess.** `istZugestellt` (delivered) is the one hard signal. Progress steps come from `sendungsverlauf.fortschritt` (1 created, 2 in transit, 3 or more out for delivery). `ready_for_pickup` and `exception` are not produced yet. The carrier's own wording goes in `status_label`.
+- **DHL is an unofficial endpoint too.** If it keeps failing, DHL's official tracking API (developer.dhl.com, needs a free API key) is the supported alternative. That is a new code path, so get the key owner's approval first.
 - **post.at is not an official API.** The scraper calls the GraphQL endpoint that the item-details page uses. If Post changes the endpoint or its status names, `postat_tracker.py` and the `POSTAT_STATUS` table need updating. Statuses that show as "Awaiting carrier data" or with a raw label usually mean an unmapped `trackingStateKey`.
 - **`POSTAT_STATUS` was built from the site's JavaScript bundle.** `deliveryHandOver` was checked against a live parcel. It means "Posted" (dropped off), not delivered, despite the name. `deliveryParked` → delivered is **not** verified against a real parcel.
 - **Sender and destination are often empty.** The real test parcel (`1041523456789012345601`) returns `null` for both. Post fills them only sometimes, so this is expected.
@@ -126,9 +145,11 @@ Currently 38 tests. They are fully offline: the carrier lookup is stubbed, and t
 ```sh
 curl -s http://127.0.0.1:8765/api/carriers
 curl -s "http://127.0.0.1:8765/api/track?carrier=post.at&number=1041523456789012345601"
+curl -s "http://127.0.0.1:8765/api/track?carrier=dhl.de&number=00340412345678901234"
+curl -s "http://127.0.0.1:8765/api/track?carrier=dpd.at&number=<14-digit DPD number>"
 ```
 
 - Connection refused → the server isn't running on the VM (or the tunnel is down).
 - 403 → the Host header doesn't match the server port (see the gotchas above).
-- 502 with a message → Post is unreachable or returned an error. The message comes from `postat_tracker.PostAtError`.
+- 502 with a message → Post (or DPD, or DHL) is unreachable or returned an error. The message comes from `postat_tracker.PostAtError`, `dpd_tracker.DpdError` or `dhl_tracker.DhlDeError`.
 - Page shows "Not checked yet" forever → the service was never reached; check the notice bar.

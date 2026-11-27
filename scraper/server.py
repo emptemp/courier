@@ -8,7 +8,7 @@ Run it from anywhere, then open the printed address in a browser:
 Endpoints (GET only):
 
 - ``/``, ``/app.js``, ``/styles.css``: the tracker page (files one level up from this folder)
-- ``/api/carriers``: supported carriers and the tracking-number pattern for each
+- ``/api/carriers``: supported carriers, each with its tracking-number pattern, an example number and a ``tracking_url`` template
 - ``/api/track?carrier=post.at&number=RR123456789AT``: one normalised summary (see providers.py)
 
 The server only listens on loopback, and it rejects requests whose Host header is
@@ -57,7 +57,9 @@ class TrackerHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         if parsed.path == "/api/carriers":
             self._json(HTTPStatus.OK, [
-                {"id": c.id, "name": c.name, "pattern": c.number_pattern} for c in CARRIERS.values()
+                {"id": c.id, "name": c.name, "pattern": c.number_pattern, "example": c.example,
+                 "tracking_url": c.tracking_url}
+                for c in CARRIERS.values()
             ])
         elif parsed.path == "/api/track":
             self._track(parse_qs(parsed.query))

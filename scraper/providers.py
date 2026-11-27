@@ -3,6 +3,7 @@
 Each carrier's raw lookup is turned into one shared summary shape, so the page
 never needs carrier-specific fields. To add a carrier: write a ``summarise_*``
 function that returns ``_summary(...)``, then register a ``Carrier`` in ``CARRIERS``.
+Carriers so far: Austrian Post (``post.at``), DHL Paket Germany (``dhl.de``) and DPD Austria (``dpd.at``).
 
 Summary fields (all strings unless noted):
 
@@ -21,11 +22,16 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any, Callable
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import dhl_tracker
+import dpd_tracker
 import postat_tracker
+from dhl_tracker import DhlDeError
+from dpd_tracker import DpdError
 from postat_tracker import PostAtError
 
-__all__ = ["CARRIERS", "Carrier", "CarrierError", "STATUSES", "summarise_postat"]
+__all__ = ["CARRIERS", "Carrier", "CarrierError", "STATUSES", "summarise_dhl", "summarise_dpd", "summarise_postat"]
 
 # Normalised statuses shared with the page (see STATUS_VIEW in app.js).
 STATUSES = (
@@ -67,6 +73,33 @@ POSTAT_STATUS = {
 }
 
 
+# DHL's tracking app reports a fixed progress bar. Its step numbers are read from
+# `sendungsverlauf.fortschritt`: 1 = announced, 2 = on its way, 3+ = out for delivery.
+# Only "istZugestellt" (delivered) is a hard fact; the step-to-status mapping is
+# unverified against a live parcel, so re-check it when a real DHL response is available.
+DHL_STAGE_STATUS = {1: "created", 2: "in_transit"}
+DHL_OUT_FOR_DELIVERY_STAGE = 3
+
+# Why DHL gives for an unknown number (keys of `sendung_nicht_gefunden`) -> our label.
+DHL_NOT_FOUND_LABELS = (
+    ("sendungsnummer_ungueltig", "DHL says this is not a valid tracking number"),
+    ("keine_dhl_paket_sendung", "Not a DHL Paket shipment"),
+    ("sendungsdaten_zu_alt", "DHL no longer shows details for this shipment"),
+)
+
+# DHL's own clock is Germany's; naive timestamps in its JSON are taken as Berlin time.
+DHL_LOCAL_TZ_NAME = "Europe/Berlin"
+
+# DPD's `lifecycle.state` codes -> normalised status. Seen in live responses: 1 = handed
+# over to DPD, 2 = on its way. 5 is read as delivered: the page's own timeline stops
+# drawing its "undelivered" marker at 5. Unverified against a delivered parcel.
+DPD_STAGE_STATUS = {0: "created", 1: "in_transit", 2: "in_transit"}
+DPD_DELIVERED_STAGE = 5
+
+# DPD's event times are Austrian local time (compact "YYYYMMDDHHMMSS" strings).
+DPD_LOCAL_TZ_NAME = "Europe/Vienna"
+
+
 class CarrierError(Exception):
     """A carrier's service could not be reached or returned unusable data."""
 
@@ -77,6 +110,8 @@ class Carrier:
     name: str
     number_pattern: str                       # regex the page uses to validate input
     lookup: Callable[[str], dict[str, Any]]   # tracking number -> summary; may raise ValueError/CarrierError
+    tracking_url: str                         # carrier's own tracking page; "{number}" is replaced by the number
+    example: str = ""                         # shown as the input placeholder, e.g. "RR123456789AT"
 
 
 def _summary(
@@ -208,6 +243,210 @@ def summarise_postat(result: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+_UTC_MIN = datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _parse_dhl_time(text: Any) -> datetime | None:
+    """DHL's event time as an aware datetime. Naive times are read as German local time."""
+    if not text:
+        return None
+    try:
+        moment = datetime.fromisoformat(str(text))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        try:
+            moment = moment.replace(tzinfo=ZoneInfo(DHL_LOCAL_TZ_NAME))
+        except ZoneInfoNotFoundError:
+            return None   # no tz database on this machine: better no time than a wrong one
+    return moment
+
+
+def _latest_dhl_event(events: Any) -> tuple[datetime | None, dict[str, Any]] | None:
+    """The newest event in DHL's history, with its parsed time. List order breaks ties."""
+    if not isinstance(events, list):
+        return None
+    dicts = [e for e in events if isinstance(e, dict)]
+    if not dicts:
+        return None
+    timed = [(_parse_dhl_time(e.get("datum")), e) for e in dicts]
+    best = max(range(len(timed)), key=lambda i: (timed[i][0] or _UTC_MIN, i))
+    return timed[best]
+
+
+def _dhl_status(delivered: bool, history: dict[str, Any], has_events: bool) -> str:
+    if delivered:
+        return "delivered"
+    stage = history.get("fortschritt")
+    if isinstance(stage, int) and not isinstance(stage, bool):
+        if stage >= DHL_OUT_FOR_DELIVERY_STAGE:
+            return "out_for_delivery"
+        if stage in DHL_STAGE_STATUS:
+            return DHL_STAGE_STATUS[stage]
+    return "in_transit" if has_events else "unknown"
+
+
+def _dhl_not_found_label(shipment: dict[str, Any] | None) -> str:
+    reasons = _dict((shipment or {}).get("sendung_nicht_gefunden"))
+    for key, label in DHL_NOT_FOUND_LABELS:
+        if reasons.get(key):
+            return label
+    return "Not found by DHL"
+
+
+def summarise_dhl(result: dict[str, Any]) -> dict[str, Any]:
+    """Convert a ``dhl_tracker.track()`` result into the shared summary shape.
+
+    Field names follow the tracking app's JSON, snake_cased by ``dhl_tracker``.
+    The app's JSON is not documented, so these mappings are unverified against a live response.
+    """
+    common = {
+        "carrier": result["carrier"],
+        "carrier_name": "DHL Paket",
+        "tracking_number": result["tracking_number"],
+        "retrieved_at": result["retrieved_at"],
+        "source_url": result["source_url"],
+        "warnings": [str(e.get("message", "")) for e in result.get("errors", []) if isinstance(e, dict)],
+    }
+
+    shipment = result.get("shipment")
+    if not result.get("found") or shipment is None:
+        return _summary(found=False, status="unknown", status_label=_dhl_not_found_label(shipment), **common)
+
+    details = _dict(shipment.get("sendungsdetails"))
+    history = _dict(details.get("sendungsverlauf"))
+    delivery = _dict(details.get("zustellung"))
+    delivered = details.get("ist_zugestellt") is True
+    reference = _reference_time(result)
+
+    latest = _latest_dhl_event(history.get("events"))
+    latest_time, latest_event = latest if latest else (None, {})
+    if details.get("unplausibel"):
+        common["warnings"] = [*common["warnings"], "DHL marked this shipment's data as implausible."]
+
+    return _summary(
+        found=True,
+        status=_dhl_status(delivered, history, latest is not None),
+        status_label=_text(history.get("status")),
+        estimated_delivery="" if delivered else _iso_date(delivery.get("zustellzeitfenster_von"), reference),
+        sender=_text(details.get("versender")),
+        destination=_text(delivery.get("empfaenger")),
+        last_event=_text(latest_event.get("status")),
+        last_location=_text(latest_event.get("ort")),
+        last_event_time=latest_time.astimezone(timezone.utc).isoformat(timespec="seconds") if latest_time else "",
+        **common,
+    )
+
+
+def _parse_dpd_time(text: Any) -> datetime | None:
+    """DPD's compact event time ("20261123133300") as an aware datetime, read as Vienna time."""
+    if not isinstance(text, str) or not text:
+        return None
+    try:
+        moment = datetime.strptime(text, "%Y%m%d%H%M%S")
+    except ValueError:
+        return None
+    try:
+        return moment.replace(tzinfo=ZoneInfo(DPD_LOCAL_TZ_NAME))
+    except ZoneInfoNotFoundError:
+        return None   # no tz database on this machine: better no time than a wrong one
+
+
+def _latest_dpd_entry(entries: Any) -> tuple[datetime | None, dict[str, Any]] | None:
+    """The newest entry in DPD's lifecycle, with its parsed time. List order breaks ties."""
+    if not isinstance(entries, list):
+        return None
+    dicts = [e for e in entries if isinstance(e, dict)]
+    if not dicts:
+        return None
+    timed = [(_parse_dpd_time(e.get("datetime")), e) for e in dicts]
+    best = max(range(len(timed)), key=lambda i: (timed[i][0] or _UTC_MIN, i))
+    return timed[best]
+
+
+def _dpd_status(shipment: dict[str, Any]) -> str:
+    flags = _dict(shipment.get("state"))
+    lifecycle = _dict(shipment.get("lifecycle"))
+    stage = lifecycle.get("state")
+    stage_is_int = isinstance(stage, int) and not isinstance(stage, bool)
+
+    if flags.get("delivered") is True or (stage_is_int and stage == DPD_DELIVERED_STAGE):
+        return "delivered"
+    if lifecycle.get("return") or lifecycle.get("is_retoure"):
+        return "exception"
+    if stage_is_int and stage in DPD_STAGE_STATUS:
+        return DPD_STAGE_STATUS[stage]
+    return "in_transit" if _latest_dpd_entry(lifecycle.get("entries")) else "unknown"
+
+
+def _dpd_place(depot_data: Any) -> str:
+    """DPD gives a depot as ``[city, country code]``; show it as "City, CC"."""
+    if isinstance(depot_data, list):
+        parts = [_text(p) for p in depot_data]
+        return ", ".join(p for p in parts if p)
+    return ""
+
+
+def _dpd_sender(shipment: dict[str, Any]) -> str:
+    return _text(shipment.get("sender_company_name")) or _text(shipment.get("sender_name1"))
+
+
+def _dpd_destination(shipment: dict[str, Any]) -> str:
+    name = _text(shipment.get("consignee_company_name")) or _text(shipment.get("consignee_name1"))
+    city_line = " ".join(p for p in (_text(shipment.get("consignee_addr_postcode")),
+                                     _text(shipment.get("consignee_addr_city"))) if p)
+    parts = (name, _text(shipment.get("consignee_addr_street")), city_line,
+             _text(shipment.get("consignee_addr_country")))
+    return ", ".join(p for p in parts if p)
+
+
+def summarise_dpd(result: dict[str, Any]) -> dict[str, Any]:
+    """Convert a ``dpd_tracker.track()`` result into the shared summary shape.
+
+    Field names follow DPD's search response, snake_cased by ``dpd_tracker``. Sender
+    and destination are often empty: DPD sends them only to the recipient or sender.
+    """
+    common = {
+        "carrier": result["carrier"],
+        "carrier_name": "DPD Austria",
+        "tracking_number": result["tracking_number"],
+        "retrieved_at": result["retrieved_at"],
+        "source_url": result["source_url"],
+        "warnings": [str(e.get("message", "")) for e in result.get("errors", []) if isinstance(e, dict)],
+    }
+
+    shipment = result.get("shipment")
+    if not result.get("found") or not shipment:
+        return _summary(found=False, status="unknown", status_label="Not found by DPD", **common)
+
+    reference = _reference_time(result)
+    lifecycle = _dict(shipment.get("lifecycle"))
+    latest = _latest_dpd_entry(lifecycle.get("entries"))
+    latest_time, latest_entry = latest if latest else (None, {})
+    latest_state = _dict(latest_entry.get("state"))
+
+    return _summary(
+        found=True,
+        status=_dpd_status(shipment),
+        status_label=_text(lifecycle.get("state_info")),
+        estimated_delivery=_iso_date(lifecycle.get("deliver_date"), reference),
+        sender=_dpd_sender(shipment),
+        destination=_dpd_destination(shipment),
+        last_event=_text(latest_state.get("text")),
+        last_location=_dpd_place(latest_entry.get("depot_data")),
+        last_event_time=latest_time.astimezone(timezone.utc).isoformat(timespec="seconds") if latest_time else "",
+        **common,
+    )
+
+
 def _lookup_postat(tracking_number: str) -> dict[str, Any]:
     try:
         result = postat_tracker.track(tracking_number)
@@ -216,11 +455,51 @@ def _lookup_postat(tracking_number: str) -> dict[str, Any]:
     return summarise_postat(result)
 
 
+def _lookup_dhl(tracking_number: str) -> dict[str, Any]:
+    try:
+        result = dhl_tracker.track(tracking_number)
+    except DhlDeError as exc:
+        raise CarrierError(str(exc)) from exc
+    return summarise_dhl(result)
+
+
+def _lookup_dpd(tracking_number: str) -> dict[str, Any]:
+    try:
+        result = dpd_tracker.track(tracking_number)
+    except DpdError as exc:
+        raise CarrierError(str(exc)) from exc
+    return summarise_dpd(result)
+
+
+# Pages the page links to when a user clicks a carrier name. These open in a browser tab,
+# so they are not scraped. post.at and DHL match the scrapers' own source_url. The DPD
+# link has no {number}: mydpd.at has no URL that opens a given parcel (its search box
+# only takes the number as typed input), so the user pastes the number there.
 POST_AT = Carrier(
     id="post.at",
     name="Austrian Post",
     number_pattern=postat_tracker.TRACKING_NUMBER_RE.pattern,
     lookup=_lookup_postat,
+    tracking_url="https://www.post.at/v2/tnt/en/item-details?snr={number}",
+    example="RR123456789AT",
 )
 
-CARRIERS: dict[str, Carrier] = {POST_AT.id: POST_AT}
+DHL_DE = Carrier(
+    id="dhl.de",
+    name="DHL Paket",
+    number_pattern=dhl_tracker.TRACKING_NUMBER_RE.pattern,
+    lookup=_lookup_dhl,
+    tracking_url="https://www.dhl.de/de/privatkunden/pakete-empfangen/verfolgen.html?piececode={number}",
+    example="00340000000000000000",
+)
+
+DPD_AT = Carrier(
+    id="dpd.at",
+    name="DPD Austria",
+    number_pattern=dpd_tracker.TRACKING_NUMBER_RE.pattern,
+    lookup=_lookup_dpd,
+    tracking_url="https://www.mydpd.at/webpaket",
+    example="00000000000000",
+)
+
+CARRIERS: dict[str, Carrier] = {carrier.id: carrier for carrier in (POST_AT, DHL_DE, DPD_AT)}

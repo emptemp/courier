@@ -281,8 +281,29 @@ class HttpTests(unittest.TestCase):
         status, _, body = self.get("/api/carriers")
         self.assertEqual(status, 200)
         data = json.loads(body)
-        self.assertEqual([c["id"] for c in data], ["post.at"])
+        self.assertEqual([c["id"] for c in data], ["post.at", "dhl.de", "dpd.at"])
         self.assertEqual(data[0]["name"], "Austrian Post")
+        self.assertEqual(data[1]["name"], "DHL Paket")
+        self.assertEqual(data[2]["name"], "DPD Austria")
+        self.assertTrue(all(c["example"] for c in data))
+
+    def test_carriers_endpoint_has_tracking_links(self):
+        status, _, body = self.get("/api/carriers")
+        self.assertEqual(status, 200)
+        links = {c["id"]: c["tracking_url"] for c in json.loads(body)}
+        self.assertEqual(
+            links["post.at"].replace("{number}", "RR123456789AT"),
+            "https://www.post.at/v2/tnt/en/item-details?snr=RR123456789AT",
+        )
+        self.assertEqual(
+            links["dhl.de"].replace("{number}", "00340412345678901234"),
+            "https://www.dhl.de/de/privatkunden/pakete-empfangen/verfolgen.html?piececode=00340412345678901234",
+        )
+        # DPD has no per-parcel URL, so the link is the page itself.
+        self.assertEqual(links["dpd.at"], "https://www.mydpd.at/webpaket")
+        for carrier_id, url in links.items():
+            with self.subTest(carrier=carrier_id):
+                self.assertTrue(url.startswith("https://"))
 
     def test_track_returns_summary_json(self):
         self.fake_lookup(lambda n: {"tracking_number": n, "found": True, "status": "delivered"})

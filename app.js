@@ -156,6 +156,12 @@ function applyLookup(p, d) {
   if (!p.destination) p.destination = d.destination || '';
 }
 
+/** Link to the carrier's own tracking page for this number, or '' if the service sent no template. */
+function trackingUrl(carrier, number) {
+  if (!carrier?.tracking_url) return '';
+  return carrier.tracking_url.replace('{number}', encodeURIComponent(number));
+}
+
 /** How a parcel's status should look. Unknown or old status values still display, as problems-free text. */
 function statusView(p) {
   if (!p.status) return { stage: -1, tone: 'muted', label: 'Not checked yet' };
@@ -436,7 +442,7 @@ async function addParcel() {
   }
   const num = String(data.get('tracking_number') || '').replace(/\s+/g, '');
   if (!new RegExp(carrier.pattern).test(num)) {
-    err.textContent = `${carrier.name} tracking numbers are 6–30 letters or digits.`;
+    err.textContent = `That doesn't look like a ${carrier.name} tracking number.`;
     return;
   }
   if (state.parcels.some(p => p.tracking_number.toLowerCase() === num.toLowerCase())) {
@@ -501,6 +507,37 @@ function progressNode(stage) {
     STAGE_LABELS.map((label, i) => h('li', { class: i < stage ? 'done' : '', title: label })));
 }
 
+/** The parcel's name. Click to type; it is saved when the field loses focus or on Enter. Escape undoes the edit. */
+function titleInput(p) {
+  return h('input', {
+    class: 'title-input', type: 'text', maxlength: '80', spellcheck: 'false', autocomplete: 'off',
+    value: p.label, placeholder: 'Name this parcel', title: 'Click to rename',
+    'aria-label': `Name for parcel ${p.tracking_number}`, 'data-num': p.tracking_number,
+    onfocus: e => { e.target.dataset.saved = p.label; },
+    oninput: e => { p.label = e.target.value; },          // kept in memory; saved on change
+    onkeydown: e => {
+      if (e.key === 'Enter') e.target.blur();
+      if (e.key === 'Escape') { p.label = e.target.dataset.saved; e.target.value = p.label; e.target.blur(); }
+    },
+    onchange: e => {
+      p.label = clean(e.target.value);
+      e.target.value = p.label;
+      persist();
+    },
+  });
+}
+
+/** The carrier name. Opens the carrier's tracking page in a new tab when the service gave us a link. */
+function carrierNode(p) {
+  const name = carrierName(p.carrier);
+  const href = trackingUrl(state.carriers.get(p.carrier), p.tracking_number);
+  if (!href) return h('span', { class: 'pill' }, name);
+  return h('a', {
+    class: 'pill pill-link', href, target: '_blank', rel: 'noopener noreferrer',
+    title: `Open ${name} tracking in a new tab`,
+  }, [name, h('span', { 'aria-hidden': 'true' }, ' ↗')]);
+}
+
 function laneNode(p) {
   const num = p.tracking_number;
   const loading = state.loading.has(num);
@@ -511,9 +548,9 @@ function laneNode(p) {
 
   return h('li', { class: 'lane', 'data-tone': tone }, [
     h('div', { class: 'cell cell-parcel', 'data-label': 'Parcel' }, [
-      h('div', { class: 'cell-title' }, p.label || num),
-      p.label ? h('div', { class: 'mono' }, num) : null,
-      h('span', { class: 'pill' }, carrierName(p.carrier)),
+      titleInput(p),
+      h('div', { class: 'mono' }, num),
+      carrierNode(p),
     ]),
     h('div', { class: 'cell cell-status', 'data-label': 'Status' }, [
       h('div', { class: 'badge' }, loading ? 'Checking…' : view.label),
@@ -538,7 +575,20 @@ function laneNode(p) {
 }
 
 function renderLanes() {
+  // A status refresh rebuilds every lane. If a name is being typed, keep focus and caret in it.
+  const active = document.activeElement;
+  const editing = active?.classList?.contains('title-input') ? active.dataset.num : null;
+  const caret = editing ? [active.selectionStart, active.selectionEnd] : null;
+
   $('lanes').replaceChildren(...state.parcels.map(laneNode));
+
+  if (editing) {
+    const input = document.querySelector(`.title-input[data-num="${CSS.escape(editing)}"]`);
+    if (input) {
+      input.focus();
+      input.setSelectionRange(...caret);
+    }
+  }
 }
 
 function renderStatus() {
@@ -598,6 +648,12 @@ function renderNotice() {
   btn.onclick = action;
 }
 
+/** Show the selected carrier's example number as the input placeholder. */
+function renderNumberPlaceholder() {
+  const carrier = state.carriers.get($('carrierSelect').value);
+  $('addForm').elements.tracking_number.placeholder = carrier?.example ? `e.g. ${carrier.example}` : 'Tracking number';
+}
+
 function renderCarrierOptions() {
   const select = $('carrierSelect');
   const previous = select.value;
@@ -605,6 +661,7 @@ function renderCarrierOptions() {
   select.replaceChildren(...options);
   if (previous && state.carriers.has(previous)) select.value = previous;
   $('addSubmit').disabled = state.carriers.size === 0;
+  renderNumberPlaceholder();
 }
 
 function renderAll() {
@@ -703,6 +760,7 @@ function bindEvents() {
   $('storageBtn').addEventListener('click', openStorage);
 
   $('addForm').addEventListener('submit', e => { e.preventDefault(); run(addParcel); });
+  $('carrierSelect').addEventListener('change', renderNumberPlaceholder);
 
   document.querySelectorAll('[data-close]').forEach(b =>
     b.addEventListener('click', () => b.closest('dialog').close()));
@@ -728,6 +786,6 @@ if (typeof document !== 'undefined' && typeof module === 'undefined') {
 if (typeof module !== 'undefined') {
   module.exports = {
     CSV_COLUMNS, STATUS_VIEW, parseCSV, csvToParcels, parcelsToCSV,
-    applyLookup, statusView, emptyParcel,
+    applyLookup, statusView, emptyParcel, trackingUrl,
   };
 }
