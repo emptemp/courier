@@ -6,6 +6,7 @@ The responses below copy the shape of DPD's parcel/search answer (field names an
 nesting), with synthetic parcel numbers, places and texts. No real parcel is used.
 """
 
+import json
 import unittest
 from unittest import mock
 
@@ -64,6 +65,8 @@ def parcel(number=NUMBER, *, delivered=False, stage=2, state_info="Paket unterwe
         "consignee_company_name": None,
         "type": "inc",
         "id": 0,
+        "verified": False,
+        "verifiedPlz": "",
         "state": {
             "delivered": delivered,
             "redirect": {"pickup_shop": False, "home": False},
@@ -157,8 +160,10 @@ class SummariseTests(unittest.TestCase):
         s = summarise_dpd(raw_result(shipment_of(parcel(stage=True, entries=[]))))
         self.assertEqual(s["status"], "unknown")
 
-    def test_sender_and_destination_come_from_the_parcel_when_present(self):
+    def test_sender_and_destination_come_from_a_verified_parcel(self):
         item = parcel(
+            verified=True,
+            verifiedPlz="1010",
             sender_company_name="Beispiel GmbH",
             consignee_name1="Erika Muster",
             consignee_addr_street="Musterweg 1",
@@ -169,6 +174,54 @@ class SummariseTests(unittest.TestCase):
         s = summarise_dpd(raw_result(shipment_of(item)))
         self.assertEqual(s["sender"], "Beispiel GmbH")
         self.assertEqual(s["destination"], "Erika Muster, Musterweg 1, 1010 Wien, AT")
+
+    def test_without_a_verified_record_sender_destination_and_extras_stay_empty(self):
+        # Even if the search answer carried names, only a verified record may show them.
+        item = parcel(sender_company_name="Beispiel GmbH", consignee_name1="Erika Muster")
+        s = summarise_dpd(raw_result(shipment_of(item)))
+        self.assertEqual(s["sender"], "")
+        self.assertEqual(s["destination"], "")
+        self.assertEqual(s["status_detail"], "")
+        self.assertEqual(s["events"], [])
+        # The latest event and the status label are still there, as before.
+        self.assertEqual(s["last_event"], "Paket unterwegs")
+        self.assertEqual(s["status_label"], "Paket unterwegs")
+
+    def test_verified_parcel_gives_plain_status_detail(self):
+        item = verified_parcel()
+        s = summarise_dpd(raw_result(shipment_of(item)))
+        self.assertEqual(
+            s["status_detail"],
+            "Dein Paket befindet sich gerade auf dem Weg in einen Pickup Paketshop.",
+        )
+
+    def test_html_in_the_status_message_becomes_plain_text(self):
+        item = verified_parcel()
+        item["state"]["statusMessage"] = (
+            "Dein Paket befindet sich gerade auf dem Weg in einen Pickup Paketshop.<br/>"
+            "Wir verständigen dich, sobald das Paket&nbsp;zur Abholung bereitliegt."
+        )
+        s = summarise_dpd(raw_result(shipment_of(item)))
+        self.assertEqual(
+            s["status_detail"],
+            "Dein Paket befindet sich gerade auf dem Weg in einen Pickup Paketshop. "
+            "Wir verständigen dich, sobald das Paket zur Abholung bereitliegt.",
+        )
+
+    def test_verified_parcel_lists_every_event_newest_first(self):
+        s = summarise_dpd(raw_result(shipment_of(verified_parcel(entries=list(reversed(DEFAULT_ENTRIES))))))
+        texts = [e["text"] for e in s["events"]]
+        self.assertEqual(texts, ["Paket unterwegs", "Paket wurde an DPD übergeben", "Auftragsdaten übermittelt"])
+        self.assertEqual(s["events"][0], {
+            "time": "2026-11-25T14:13:00+00:00",
+            "text": "Paket unterwegs",
+            "location": "Beispielstadt, AT",
+        })
+        self.assertEqual(s["events"][-1]["time"], "2026-11-23T12:33:00+00:00")
+
+    def test_events_are_empty_when_the_history_is_missing(self):
+        s = summarise_dpd(raw_result(shipment_of(verified_parcel(entries=[]))))
+        self.assertEqual(s["events"], [])
 
     def test_empty_sender_and_destination_stay_empty(self):
         s = summarise_dpd(raw_result(shipment_of(parcel())))
@@ -258,7 +311,7 @@ class FakeResponse:
     def __init__(self, status_code=200, body=None, text=None):
         self.status_code = status_code
         self._body = body
-        self._text = text if text is not None else ""
+        self.text = text if text is not None else ""
         self.headers = CaseInsensitiveDict()
 
     def json(self):
@@ -268,18 +321,25 @@ class FakeResponse:
 
 
 class FakeSession:
-    """Answers POST requests from a queue and records what was sent."""
+    """Answers POST and GET requests from one queue and records what was sent."""
 
     def __init__(self, *responses):
         self.responses = list(responses)
         self.calls = []
 
-    def post(self, url, json=None, timeout=None, **_):
-        self.calls.append({"url": url, "json": json, "timeout": timeout})
+    def _next(self):
         item = self.responses.pop(0)
         if isinstance(item, Exception):
             raise item
         return item
+
+    def post(self, url, json=None, timeout=None, **_):
+        self.calls.append({"method": "POST", "url": url, "json": json, "timeout": timeout})
+        return self._next()
+
+    def get(self, url, params=None, headers=None, timeout=None, **_):
+        self.calls.append({"method": "GET", "url": url, "params": params, "headers": headers, "timeout": timeout})
+        return self._next()
 
     def close(self):
         pass
@@ -391,6 +451,180 @@ class TrackerFlowTests(unittest.TestCase):
         result = DpdTracker(session=session).track("081234567890890")
         self.assertEqual(session.calls[0]["json"], "081234567890890")
         self.assertFalse(result["found"])
+
+
+def verified_parcel(entries=None, **extra):
+    """The parcel record the tracker page embeds after a correct postcode (before snake_casing)."""
+    item = parcel(
+        entries=entries,
+        sender_name1="Beispiel Versand UAB",
+        sender_addr_city="Testort",
+        sender_addr_country="IT",
+        consignee_name1="Testshop",
+        consignee_company_name="c/o Erika Muster",
+        consignee_addr_street="Musterweg 1",
+        consignee_addr_postcode="1000",
+        consignee_addr_city="TESTSTADT",
+        consignee_addr_country="AT",
+        verified=True,
+        verifiedPlz="1000",
+    )
+    item["state"].update({
+        "state": "SHOP_AVIS",
+        "statusMessage": "Dein Paket befindet sich gerade auf dem Weg in einen Pickup Paketshop.",
+    })
+    item.update(extra)
+    return item
+
+
+def page_html(*records):
+    """The tracker page, with its embedded data written the way the live page writes it."""
+    data = {"list": list(records), "view": {"id": 0, "subv": "inc", "screen": "info"},
+            "load": [NUMBER, "info", None], "rtgsource": 0}
+    literal = json.dumps(data, ensure_ascii=False).replace("'", "\\'")
+    return ("<html><head><script src=\"/js/x.js\"></script></head><body>"
+            f"<script>window.data = JSON.parse('{literal}')</script>\n"
+            "<script src=\"/js/y.js\"></script></body></html>")
+
+
+class PostcodeTests(unittest.TestCase):
+    def test_postcode_adds_sender_recipient_and_the_current_status(self):
+        session = FakeSession(
+            FakeResponse(200, search_ok(parcel())),
+            FakeResponse(200, text=page_html(verified_parcel())),
+        )
+        result = DpdTracker(session=session).track(NUMBER, postcode="1000")
+
+        self.assertTrue(result["found"])
+        self.assertEqual(result["errors"], [])
+        shipment = result["shipment"]
+        self.assertTrue(shipment["verified"])
+        self.assertEqual(shipment["verified_plz"], "1000")
+        self.assertEqual(shipment["sender_name1"], "Beispiel Versand UAB")
+        self.assertEqual(shipment["consignee_addr_street"], "Musterweg 1")
+        self.assertEqual(shipment["state"]["state"], "SHOP_AVIS")
+        self.assertIn("Pickup Paketshop", shipment["state"]["status_message"])
+
+    def test_postcode_check_is_a_get_of_the_tracker_page_with_the_zip(self):
+        session = FakeSession(
+            FakeResponse(200, search_ok(parcel())),
+            FakeResponse(200, text=page_html(verified_parcel())),
+        )
+        DpdTracker(session=session).track(NUMBER, postcode="1000")
+
+        self.assertEqual(len(session.calls), 2)
+        check = session.calls[1]
+        self.assertEqual(check["method"], "GET")
+        self.assertEqual(check["url"], dpd_tracker.PARCEL_PAGE_URL)
+        self.assertEqual(check["params"], {"f": "parcel.load", "p": NUMBER, "v": "info", "s": "1000"})
+        self.assertEqual(check["headers"], {"Accept": "text/html"})
+
+    def test_surrounding_spaces_in_the_postcode_are_stripped(self):
+        session = FakeSession(
+            FakeResponse(200, search_ok(parcel())),
+            FakeResponse(200, text=page_html(verified_parcel())),
+        )
+        DpdTracker(session=session).track(NUMBER, postcode=" 1000 ")
+        self.assertEqual(session.calls[1]["params"]["s"], "1000")
+
+    def test_no_postcode_means_no_second_request(self):
+        session = FakeSession(FakeResponse(200, search_ok(parcel())))
+        result = DpdTracker(session=session).track(NUMBER)
+
+        self.assertEqual(len(session.calls), 1)
+        self.assertFalse(result["shipment"]["verified"])
+        self.assertIsNone(result["shipment"].get("sender_name1"))
+
+    def test_wrong_postcode_keeps_the_search_record_and_warns(self):
+        session = FakeSession(
+            FakeResponse(200, search_ok(parcel())),
+            FakeResponse(200, text=page_html(parcel(verified=False, verifiedPlz=""))),
+        )
+        result = DpdTracker(session=session).track(NUMBER, postcode="1010")
+
+        self.assertTrue(result["found"])
+        self.assertFalse(result["shipment"]["verified"])
+        self.assertIsNone(result["shipment"]["sender_name1"])
+        self.assertEqual(len(result["errors"]), 1)
+        self.assertIn("did not accept this postcode", result["errors"][0]["message"])
+
+    def test_http_error_on_the_check_is_a_warning_not_a_failure(self):
+        session = FakeSession(FakeResponse(200, search_ok(parcel())), FakeResponse(500, text="oops"))
+        result = DpdTracker(session=session).track(NUMBER, postcode="1000")
+
+        self.assertTrue(result["found"])
+        self.assertIn("HTTP 500", result["errors"][0]["message"])
+
+    def test_network_error_on_the_check_is_a_warning_not_a_failure(self):
+        session = FakeSession(FakeResponse(200, search_ok(parcel())), requests.ConnectionError("no route"))
+        result = DpdTracker(session=session).track(NUMBER, postcode="1000")
+
+        self.assertTrue(result["found"])
+        self.assertIn("Could not check the postcode", result["errors"][0]["message"])
+
+    def test_page_without_parcel_data_is_a_warning(self):
+        session = FakeSession(
+            FakeResponse(200, search_ok(parcel())),
+            FakeResponse(200, text="<html>Bitte versuchen Sie es später erneut.</html>"),
+        )
+        result = DpdTracker(session=session).track(NUMBER, postcode="1000")
+
+        self.assertTrue(result["found"])
+        self.assertIn("no parcel data", result["errors"][0]["message"])
+
+    def test_apostrophes_in_names_are_read_correctly(self):
+        session = FakeSession(
+            FakeResponse(200, search_ok(parcel())),
+            FakeResponse(200, text=page_html(verified_parcel(sender_name1="O'Brien Versand"))),
+        )
+        result = DpdTracker(session=session).track(NUMBER, postcode="1000")
+        self.assertEqual(result["shipment"]["sender_name1"], "O'Brien Versand")
+
+    def test_postcode_is_checked_before_any_request(self):
+        for bad in ("", "801", "10000", "80a0", "8 010", 1000):
+            with self.subTest(postcode=bad):
+                session = FakeSession()
+                with self.assertRaises(ValueError):
+                    DpdTracker(session=session).track(NUMBER, postcode=bad)
+                self.assertEqual(session.calls, [])
+
+    def test_postcode_check_is_skipped_when_the_parcel_is_not_found(self):
+        session = FakeSession(FakeResponse(200, {"state": "failure"}))
+        result = DpdTracker(session=session).track(NUMBER, postcode="1000")
+
+        self.assertFalse(result["found"])
+        self.assertEqual(len(session.calls), 1)
+
+    def test_postcode_check_is_skipped_for_a_different_parcel(self):
+        session = FakeSession(FakeResponse(200, search_ok(parcel(OTHER_NUMBER))))
+        result = DpdTracker(session=session).track(NUMBER, postcode="1000")
+
+        self.assertFalse(result["found"])
+        self.assertEqual(len(session.calls), 1)
+
+    def test_module_level_track_passes_the_postcode_on(self):
+        session = FakeSession(
+            FakeResponse(200, search_ok(parcel())),
+            FakeResponse(200, text=page_html(verified_parcel())),
+        )
+        with mock.patch("dpd_tracker._build_session", return_value=session):
+            result = dpd_tracker.track(NUMBER, postcode="1000")
+        self.assertTrue(result["shipment"]["verified"])
+
+
+class PostcodeSummaryTests(unittest.TestCase):
+    def test_verified_parcel_shows_sender_and_every_recipient_name(self):
+        s = summarise_dpd(raw_result(shipment_of(verified_parcel())))
+        self.assertEqual(s["sender"], "Beispiel Versand UAB")
+        self.assertEqual(s["destination"], "Testshop, c/o Erika Muster, Musterweg 1, 1000 TESTSTADT, AT")
+        self.assertEqual(s["status"], "in_transit")
+
+    def test_wrong_postcode_warning_reaches_the_summary(self):
+        result = raw_result(shipment_of(parcel()), errors=[
+            {"message": "DPD did not accept this postcode, so sender and recipient are not shown."}])
+        s = summarise_dpd(result)
+        self.assertEqual(s["sender"], "")
+        self.assertEqual(len(s["warnings"]), 1)
 
 
 if __name__ == "__main__":

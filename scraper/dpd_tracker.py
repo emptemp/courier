@@ -6,12 +6,17 @@ The tracker page posts the parcel number as a JSON string to its
 full lifecycle (the events the page draws). This module makes that same request
 directly, so no headless browser is needed. No captcha or login is involved.
 
+Optional postcode: the tracker asks the recipient for their postcode ("PLZ") before
+it shows sender, recipient and the current status. Passing ``postcode`` does the same
+check: a GET to the tracker page with ``f=parcel.load``, then the parcel record that
+page embeds (``window.data``). A wrong postcode leaves the record unverified.
+
 Usage from another script:
 
     from dpd_tracker import track, DpdError
 
     try:
-        result = track("08123456789089")
+        result = track("08000000000014", postcode="1000")
     except DpdError as exc:
         ...
     if result["found"]:
@@ -19,7 +24,8 @@ Usage from another script:
 
 Usage from the command line:
 
-    python dpd_tracker.py 08123456789089
+    python dpd_tracker.py 08000000000014
+    python dpd_tracker.py 08000000000014 --postcode 1000
 """
 
 from __future__ import annotations
@@ -41,6 +47,7 @@ CARRIER = "dpd.at"
 BASE_URL = "https://www.mydpd.at/"
 SEARCH_URL = BASE_URL + "jws.php/parcel/search"
 SOURCE_URL = BASE_URL
+PARCEL_PAGE_URL = BASE_URL   # the postcode check is a GET of the tracker page with query parameters
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
@@ -51,6 +58,13 @@ DEFAULT_TIMEOUT = 15.0
 # search box accepts up to 20 characters, so longer numbers are passed on to DPD
 # rather than rejected here. A number DPD does not know comes back as found: False.
 TRACKING_NUMBER_RE = re.compile(r"^[0-9]{14,20}$")
+
+# Austrian postcodes have four digits.
+POSTCODE_RE = re.compile(r"^[0-9]{4}$")
+
+# The postcode check is a GET of the tracker page. The page then embeds the parcel
+# record as a JS string literal: window.data = JSON.parse('...')</script>
+PAGE_DATA_RE = re.compile(r"window\.data = JSON\.parse\('((?:[^'\\]|\\.)*)'\)</script>", re.S)
 
 
 class DpdError(Exception):
@@ -123,7 +137,7 @@ class DpdTracker:
         if callable(close):
             close()
 
-    def track(self, tracking_number: str) -> dict[str, Any]:
+    def track(self, tracking_number: str, postcode: str | None = None) -> dict[str, Any]:
         """Fetch the tracking data for one parcel.
 
         Returns a dict with these keys:
@@ -136,16 +150,23 @@ class DpdTracker:
         - ``shipment``: the parcel's fields with snake_case keys, or ``None`` when not
           found. The event history is ``shipment["lifecycle"]["entries"]``, in the
           order DPD sends it. ``state`` holds the delivered and redirect flags.
+          With a correct ``postcode``, the record is DPD's verified one: it adds the
+          sender and recipient fields and the current ``state.statusMessage``.
         - ``errors``: notes about the response, as ``{"message": ...}`` dicts
 
         DPD's search can answer with a *different* parcel for a number it does not
         know. That answer is never returned as the parcel asked for: the result is
         ``found: False`` and ``errors`` says what happened.
 
-        Raises ``ValueError`` for a malformed tracking number and ``DpdError`` when
-        the service cannot be reached or its response is unusable.
+        ``postcode`` is the four-digit Austrian postcode the tracker asks for. It is
+        optional. Without it, sender and recipient stay empty. The postcode is sent
+        to DPD only when given, and it is never logged or stored here.
+
+        Raises ``ValueError`` for a malformed tracking number or postcode and
+        ``DpdError`` when the service cannot be reached or its response is unusable.
         """
         number = self._validate(tracking_number)
+        checked_postcode = self._validate_postcode(postcode) if postcode is not None else None
 
         try:
             response = self._session.post(SEARCH_URL, json=number, timeout=self.timeout)
@@ -176,13 +197,50 @@ class DpdTracker:
         parcels = [item for item in data if isinstance(item, dict)]
 
         match = next((p for p in parcels if _parcel_number(p) == number), None)
-        if match is not None:
-            return self._result(number, found=True, shipment=_normalise_keys(match), errors=[])
+        if match is None:
+            errors = []
+            if parcels:
+                errors.append({"message": "DPD returned a different parcel number for this search, so no data is shown."})
+            return self._result(number, found=False, shipment=None, errors=errors)
 
-        errors = []
-        if parcels:
-            errors.append({"message": "DPD returned a different parcel number for this search, so no data is shown."})
-        return self._result(number, found=False, shipment=None, errors=errors)
+        shipment = _normalise_keys(match)
+        errors: list[dict[str, str]] = []
+        if checked_postcode is not None:
+            shipment, errors = self._verify_postcode(number, checked_postcode, shipment)
+        return self._result(number, found=True, shipment=shipment, errors=errors)
+
+    def _verify_postcode(self, number: str, postcode: str,
+                         shipment: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, str]]]:
+        """Ask DPD for the parcel record with the postcode. Returns (shipment, errors).
+
+        Problems here never fail the lookup: the search result is still a valid answer,
+        so the caller gets it with a note saying the extra details are missing.
+        """
+        try:
+            response = self._session.get(
+                PARCEL_PAGE_URL,
+                params={"f": "parcel.load", "p": number, "v": "info", "s": postcode},
+                headers={"Accept": "text/html"},
+                timeout=self.timeout,
+            )
+        except requests.RequestException as exc:
+            return shipment, [{"message": f"Could not check the postcode with DPD: {exc}"}]
+
+        if response.status_code != 200:
+            return shipment, [{"message": f"DPD returned HTTP {response.status_code} for the postcode check."}]
+
+        page_data = _page_data(response.text)
+        if page_data is None:
+            return shipment, [{"message": "DPD's postcode check returned no parcel data."}]
+
+        record = next(
+            (_normalise_keys(p) for p in page_data.get("list", [])
+             if isinstance(p, dict) and _parcel_number(p) == number),
+            None,
+        )
+        if record is None or record.get("verified") is not True:
+            return shipment, [{"message": "DPD did not accept this postcode, so sender and recipient are not shown."}]
+        return record, []
 
     def _result(self, number: str, *, found: bool, shipment: dict[str, Any] | None,
                 errors: list[dict[str, str]]) -> dict[str, Any]:
@@ -205,24 +263,49 @@ class DpdTracker:
             raise ValueError(f"DPD tracking numbers are 14 to 20 digits, got {tracking_number!r}")
         return number
 
+    @staticmethod
+    def _validate_postcode(postcode: str) -> str:
+        if not isinstance(postcode, str):
+            raise ValueError("postcode must be a string")
+        code = postcode.strip()
+        if not POSTCODE_RE.fullmatch(code):
+            raise ValueError("Austrian postcodes have four digits")
+        return code
+
 
 def _parcel_number(parcel: dict[str, Any]) -> str:
     return str(parcel.get("parcelno") or parcel.get("pno") or "")
 
 
-def track(tracking_number: str, timeout: float = DEFAULT_TIMEOUT) -> dict[str, Any]:
+def _page_data(html: str) -> dict[str, Any] | None:
+    """The ``window.data`` object the tracker page embeds, or None if it is not there."""
+    match = PAGE_DATA_RE.search(html)
+    if match is None:
+        return None
+    try:
+        # The page writes the JSON as a single-quoted JS string, so apostrophes are escaped.
+        data = json.loads(match.group(1).replace("\\'", "'"))
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def track(tracking_number: str, postcode: str | None = None,
+          timeout: float = DEFAULT_TIMEOUT) -> dict[str, Any]:
     """Look up one DPD Austria parcel. See ``DpdTracker.track`` for the result format."""
     with DpdTracker(timeout=timeout) as tracker:
-        return tracker.track(tracking_number)
+        return tracker.track(tracking_number, postcode=postcode)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Print DPD Austria tracking details as JSON.")
-    parser.add_argument("tracking_number", help="parcel number, e.g. 08123456789089")
+    parser.add_argument("tracking_number", help="parcel number, e.g. 08000000000014")
+    parser.add_argument("--postcode", help="four-digit Austrian postcode; unlocks sender, recipient and "
+                                           "the current status message")
     args = parser.parse_args(argv)
 
     try:
-        result = track(args.tracking_number)
+        result = track(args.tracking_number, postcode=args.postcode)
     except (ValueError, DpdError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

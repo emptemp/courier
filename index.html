@@ -53,6 +53,9 @@
       <label class="field">Tracking number
         <input name="tracking_number" type="text" autocomplete="off" spellcheck="false" placeholder="Tracking number">
       </label>
+      <label id="postcodeField" class="field" hidden>Postcode <span>(optional; the recipient's Austrian postcode unlocks sender, recipient, status detail and history)</span>
+        <input name="postcode" type="text" inputmode="numeric" autocomplete="postal-code" maxlength="4" placeholder="e.g. 1000">
+      </label>
       <label class="field">Nickname <span>(optional)</span>
         <input name="label" type="text" maxlength="80" placeholder="e.g. New keyboard">
       </label>

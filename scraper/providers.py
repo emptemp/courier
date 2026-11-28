@@ -13,11 +13,15 @@ Summary fields (all strings unless noted):
 - ``estimated_delivery``: ``YYYY-MM-DD`` or ``""``
 - ``sender``, ``destination``
 - ``last_event``, ``last_location``, ``last_event_time`` (UTC ISO-8601 or ``""``)
+- ``status_detail``: the carrier's longer status text, plain text, or ``""``
+- ``events`` (list of dicts): the history, newest first, each with ``time`` (UTC ISO-8601
+  or ``""``), ``text`` and ``location``. Empty when the carrier gives no history
 - ``warnings`` (list of str): non-fatal problems the carrier reported
 """
 
 from __future__ import annotations
 
+import html
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -109,9 +113,12 @@ class Carrier:
     id: str
     name: str
     number_pattern: str                       # regex the page uses to validate input
-    lookup: Callable[[str], dict[str, Any]]   # tracking number -> summary; may raise ValueError/CarrierError
+    # (tracking number, postcode or None) -> summary; may raise ValueError/CarrierError.
+    # The postcode argument is passed only when accepts_postcode is True.
+    lookup: Callable[..., dict[str, Any]]
     tracking_url: str                         # carrier's own tracking page; "{number}" is replaced by the number
     example: str = ""                         # shown as the input placeholder, e.g. "RR123456789AT"
+    accepts_postcode: bool = False            # the carrier reveals more details when given the recipient's postcode
 
 
 def _summary(
@@ -130,6 +137,8 @@ def _summary(
     last_event: str = "",
     last_location: str = "",
     last_event_time: str = "",
+    status_detail: str = "",
+    events: list[dict[str, str]] | None = None,
     warnings: list[str] | None = None,
 ) -> dict[str, Any]:
     assert status in STATUSES, status
@@ -148,6 +157,8 @@ def _summary(
         "last_event": last_event,
         "last_location": last_location,
         "last_event_time": last_event_time,
+        "status_detail": status_detail,
+        "events": list(events or []),
         "warnings": list(warnings or []),
     }
 
@@ -400,19 +411,55 @@ def _dpd_sender(shipment: dict[str, Any]) -> str:
 
 
 def _dpd_destination(shipment: dict[str, Any]) -> str:
-    name = _text(shipment.get("consignee_company_name")) or _text(shipment.get("consignee_name1"))
+    # For a parcel sent to a pickup shop, name1 is the shop and company is the recipient.
+    names = []
+    for field in ("consignee_name1", "consignee_company_name"):
+        name = _text(shipment.get(field))
+        if name and name not in names:
+            names.append(name)
     city_line = " ".join(p for p in (_text(shipment.get("consignee_addr_postcode")),
                                      _text(shipment.get("consignee_addr_city"))) if p)
-    parts = (name, _text(shipment.get("consignee_addr_street")), city_line,
+    parts = (*names, _text(shipment.get("consignee_addr_street")), city_line,
              _text(shipment.get("consignee_addr_country")))
     return ", ".join(p for p in parts if p)
+
+
+_HTML_TAG = re.compile(r"<[^>]+>")
+
+
+def _plain_text(value: Any) -> str:
+    """DPD's status texts contain HTML line breaks. Return the text on one line."""
+    if not isinstance(value, str):
+        return ""
+    return " ".join(html.unescape(_HTML_TAG.sub(" ", value)).split())
+
+
+def _dpd_events(entries: Any) -> list[dict[str, str]]:
+    """Every lifecycle entry, newest first, as ``{time, text, location}``."""
+    if not isinstance(entries, list):
+        return []
+    dicts = [e for e in entries if isinstance(e, dict)]
+    timed = [(_parse_dpd_time(e.get("datetime")), i, e) for i, e in enumerate(dicts)]
+    timed.sort(key=lambda t: (t[0] or _UTC_MIN, t[1]), reverse=True)
+    return [
+        {
+            "time": moment.astimezone(timezone.utc).isoformat(timespec="seconds") if moment else "",
+            "text": _text(_dict(e.get("state")).get("text")),
+            "location": _dpd_place(e.get("depot_data")),
+        }
+        for moment, _, e in timed
+    ]
 
 
 def summarise_dpd(result: dict[str, Any]) -> dict[str, Any]:
     """Convert a ``dpd_tracker.track()`` result into the shared summary shape.
 
-    Field names follow DPD's search response, snake_cased by ``dpd_tracker``. Sender
-    and destination are often empty: DPD sends them only to the recipient or sender.
+    Field names follow DPD's search response, snake_cased by ``dpd_tracker``.
+
+    Sender, recipient, the status detail and the event history come only from a
+    *verified* record, i.e. when the recipient's postcode was given and DPD accepted
+    it. Without that, the summary is the same as the search gives: the latest event
+    and the carrier's status label.
     """
     common = {
         "carrier": result["carrier"],
@@ -432,17 +479,20 @@ def summarise_dpd(result: dict[str, Any]) -> dict[str, Any]:
     latest = _latest_dpd_entry(lifecycle.get("entries"))
     latest_time, latest_entry = latest if latest else (None, {})
     latest_state = _dict(latest_entry.get("state"))
+    verified = shipment.get("verified") is True
 
     return _summary(
         found=True,
         status=_dpd_status(shipment),
         status_label=_text(lifecycle.get("state_info")),
         estimated_delivery=_iso_date(lifecycle.get("deliver_date"), reference),
-        sender=_dpd_sender(shipment),
-        destination=_dpd_destination(shipment),
+        sender=_dpd_sender(shipment) if verified else "",
+        destination=_dpd_destination(shipment) if verified else "",
         last_event=_text(latest_state.get("text")),
         last_location=_dpd_place(latest_entry.get("depot_data")),
         last_event_time=latest_time.astimezone(timezone.utc).isoformat(timespec="seconds") if latest_time else "",
+        status_detail=_plain_text(_dict(shipment.get("state")).get("status_message")) if verified else "",
+        events=_dpd_events(lifecycle.get("entries")) if verified else [],
         **common,
     )
 
@@ -463,9 +513,9 @@ def _lookup_dhl(tracking_number: str) -> dict[str, Any]:
     return summarise_dhl(result)
 
 
-def _lookup_dpd(tracking_number: str) -> dict[str, Any]:
+def _lookup_dpd(tracking_number: str, postcode: str | None = None) -> dict[str, Any]:
     try:
-        result = dpd_tracker.track(tracking_number)
+        result = dpd_tracker.track(tracking_number, postcode=postcode or None)
     except DpdError as exc:
         raise CarrierError(str(exc)) from exc
     return summarise_dpd(result)
@@ -500,6 +550,7 @@ DPD_AT = Carrier(
     lookup=_lookup_dpd,
     tracking_url="https://www.mydpd.at/webpaket",
     example="00000000000000",
+    accepts_postcode=True,
 )
 
 CARRIERS: dict[str, Carrier] = {carrier.id: carrier for carrier in (POST_AT, DHL_DE, DPD_AT)}

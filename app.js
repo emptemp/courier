@@ -16,7 +16,7 @@
 const CSV_COLUMNS = [
   'tracking_number', 'label', 'carrier', 'sender', 'destination',
   'status', 'status_label', 'est_delivery', 'last_event', 'last_location',
-  'last_event_time', 'last_checked', 'added_at',
+  'last_event_time', 'last_checked', 'added_at', 'postcode',
 ];
 
 const LS_CACHE = 'parcelTracker.csv';
@@ -57,6 +57,7 @@ const state = {
   pendingWrite: false,  // changes made while the file was not writable
   errors: new Map(),    // tracking number -> last error message (not persisted)
   loading: new Set(),   // tracking numbers currently being refreshed
+  openHistory: new Set(), // tracking numbers whose history is unfolded (kept across refreshes)
   lastRefresh: null,
 };
 
@@ -141,7 +142,10 @@ function parcelsToCSV(parcels) {
   return lines.join('\r\n') + '\r\n';
 }
 
-/** Copy a service summary onto a parcel. Keeps the previous details when the parcel is not found. */
+/**
+ * Copy a service summary onto a parcel. Keeps the previous details when the parcel is not found.
+ * status_detail and events are not saved to the CSV: they are refreshed on every lookup.
+ */
 function applyLookup(p, d) {
   p.carrier = d.carrier || p.carrier;
   p.status = d.status || 'unknown';
@@ -152,6 +156,8 @@ function applyLookup(p, d) {
   p.last_event = d.last_event || '';
   p.last_location = d.last_location || '';
   p.last_event_time = d.last_event_time || '';
+  p.status_detail = d.status_detail || '';
+  p.events = Array.isArray(d.events) ? d.events : [];
   if (!p.sender) p.sender = d.sender || '';           // typed values win over carrier values
   if (!p.destination) p.destination = d.destination || '';
 }
@@ -246,7 +252,8 @@ async function loadCarriers() {
 }
 
 async function lookupParcel(p) {
-  const url = `/api/track?carrier=${encodeURIComponent(p.carrier)}&number=${encodeURIComponent(p.tracking_number)}`;
+  const postcode = p.postcode ? `&postcode=${encodeURIComponent(p.postcode)}` : '';   // empty = no postcode given
+  const url = `/api/track?carrier=${encodeURIComponent(p.carrier)}&number=${encodeURIComponent(p.tracking_number)}${postcode}`;
   const res = await fetch(url, { cache: 'no-store' });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Tracker service returned HTTP ${res.status}`);
@@ -449,6 +456,12 @@ async function addParcel() {
     err.textContent = 'That tracking number is already in the list.';
     return;
   }
+  // Only carriers that use a postcode keep one. Empty means none: the parcel is tracked as before.
+  const postcode = carrier.accepts_postcode ? clean(data.get('postcode')) : '';
+  if (postcode && !/^\d{4}$/.test(postcode)) {
+    err.textContent = 'An Austrian postcode has four digits.';
+    return;
+  }
 
   const p = emptyParcel();
   Object.assign(p, {
@@ -457,6 +470,7 @@ async function addParcel() {
     label: clean(data.get('label')),
     sender: clean(data.get('sender')),
     destination: clean(data.get('destination')),
+    postcode,
     added_at: new Date().toISOString(),
   });
   state.parcels.push(p);
@@ -473,6 +487,7 @@ function deleteParcel(num) {
   state.parcels = state.parcels.filter(x => x !== p);
   state.errors.delete(num);
   state.loading.delete(num);
+  state.openHistory.delete(num);
   persist();
   renderAll();
 }
@@ -538,6 +553,24 @@ function carrierNode(p) {
   }, [name, h('span', { 'aria-hidden': 'true' }, ' ↗')]);
 }
 
+/** The carrier's full event history, newest first, folded away. Shown only when the carrier gave one. */
+function historyNode(p) {
+  const events = p.events || [];
+  if (!events.length) return null;
+  const num = p.tracking_number;
+  return h('details', {
+    class: 'history',
+    open: state.openHistory.has(num) || null,
+    ontoggle: e => { if (e.target.open) state.openHistory.add(num); else state.openHistory.delete(num); },
+  }, [
+    h('summary', {}, `History (${events.length})`),
+    h('ol', {}, events.map(ev => h('li', {}, [
+      h('div', { class: 'event' }, ev.text || '—'),
+      h('div', { class: 'event-meta' }, [formatDateTime(ev.time), ev.location].filter(Boolean).join(' · ')),
+    ]))),
+  ]);
+}
+
 function laneNode(p) {
   const num = p.tracking_number;
   const loading = state.loading.has(num);
@@ -557,6 +590,8 @@ function laneNode(p) {
       progressNode(loading ? -1 : view.stage),
       p.last_event ? h('div', { class: 'event' }, p.last_event) : null,
       place ? h('div', { class: 'event-meta' }, place) : null,
+      p.status_detail ? h('div', { class: 'detail' }, p.status_detail) : null,
+      historyNode(p),
       error ? h('div', { class: 'error' }, error) : null,
     ]),
     h('div', { class: 'cell cell-est', 'data-label': 'Est. delivery' },
@@ -654,6 +689,12 @@ function renderNumberPlaceholder() {
   $('addForm').elements.tracking_number.placeholder = carrier?.example ? `e.g. ${carrier.example}` : 'Tracking number';
 }
 
+/** The postcode box is offered only for carriers that can use one. */
+function renderPostcodeField() {
+  const carrier = state.carriers.get($('carrierSelect').value);
+  $('postcodeField').hidden = !carrier?.accepts_postcode;
+}
+
 function renderCarrierOptions() {
   const select = $('carrierSelect');
   const previous = select.value;
@@ -662,6 +703,7 @@ function renderCarrierOptions() {
   if (previous && state.carriers.has(previous)) select.value = previous;
   $('addSubmit').disabled = state.carriers.size === 0;
   renderNumberPlaceholder();
+  renderPostcodeField();
 }
 
 function renderAll() {
@@ -760,7 +802,7 @@ function bindEvents() {
   $('storageBtn').addEventListener('click', openStorage);
 
   $('addForm').addEventListener('submit', e => { e.preventDefault(); run(addParcel); });
-  $('carrierSelect').addEventListener('change', renderNumberPlaceholder);
+  $('carrierSelect').addEventListener('change', () => { renderNumberPlaceholder(); renderPostcodeField(); });
 
   document.querySelectorAll('[data-close]').forEach(b =>
     b.addEventListener('click', () => b.closest('dialog').close()));

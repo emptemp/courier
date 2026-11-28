@@ -8,8 +8,9 @@ Run it from anywhere, then open the printed address in a browser:
 Endpoints (GET only):
 
 - ``/``, ``/app.js``, ``/styles.css``: the tracker page (files one level up from this folder)
-- ``/api/carriers``: supported carriers, each with its tracking-number pattern, an example number and a ``tracking_url`` template
+- ``/api/carriers``: supported carriers, each with its tracking-number pattern, an example number, a ``tracking_url`` template and ``accepts_postcode``
 - ``/api/track?carrier=post.at&number=RR123456789AT``: one normalised summary (see providers.py)
+- ``/api/track?carrier=dpd.at&number=…&postcode=1000``: the same, with the recipient's postcode for carriers that accept one; empty means none
 
 The server only listens on loopback, and it rejects requests whose Host header is
 not localhost, so other machines and DNS-rebinding pages cannot use it.
@@ -58,7 +59,7 @@ class TrackerHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/carriers":
             self._json(HTTPStatus.OK, [
                 {"id": c.id, "name": c.name, "pattern": c.number_pattern, "example": c.example,
-                 "tracking_url": c.tracking_url}
+                 "tracking_url": c.tracking_url, "accepts_postcode": c.accepts_postcode}
                 for c in CARRIERS.values()
             ])
         elif parsed.path == "/api/track":
@@ -71,13 +72,15 @@ class TrackerHandler(BaseHTTPRequestHandler):
     def _track(self, query: dict[str, list[str]]) -> None:
         carrier_id = (query.get("carrier") or [""])[0]
         number = (query.get("number") or [""])[0]
+        postcode = (query.get("postcode") or [""])[0].strip()
 
         carrier = CARRIERS.get(carrier_id)
         if carrier is None:
             self._json(HTTPStatus.BAD_REQUEST, {"error": f"unsupported carrier: {carrier_id!r}"})
             return
         try:
-            summary = carrier.lookup(number)
+            # Only carriers that take a postcode get one; an empty value means none was given.
+            summary = carrier.lookup(number, postcode or None) if carrier.accepts_postcode else carrier.lookup(number)
         except ValueError as exc:
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except CarrierError as exc:

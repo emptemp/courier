@@ -138,7 +138,7 @@ class SummariseTests(unittest.TestCase):
 
 
 class RealParcelTests(unittest.TestCase):
-    """Regression fixture: trimmed from a live post.at response (parcel 1041523456789012345601, 2026-11-27)."""
+    """Regression fixture: trimmed from a live post.at response (parcel 1041523456789012345602, 2026-11-27)."""
 
     def setUp(self):
         self.result = raw_result({
@@ -164,7 +164,7 @@ class RealParcelTests(unittest.TestCase):
             ],
             "shipment_dimensions": {"weight_text": "0.30 kg"},
         })
-        self.result["tracking_number"] = "1041523456789012345601"
+        self.result["tracking_number"] = "1041523456789012345602"
         self.result["retrieved_at"] = "2026-11-27T19:03:51+00:00"
 
     def test_posted_parcel_is_in_transit_not_delivered(self):
@@ -312,6 +312,37 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(ctype, "application/json; charset=utf-8")
         self.assertEqual(json.loads(body), {"tracking_number": "RR123456789AT", "found": True, "status": "delivered"})
         self.assertEqual(self.calls, ["RR123456789AT"])
+
+    def test_carriers_say_which_ones_accept_a_postcode(self):
+        status, _, body = self.get("/api/carriers")
+        self.assertEqual(status, 200)
+        flags = {c["id"]: c["accepts_postcode"] for c in json.loads(body)}
+        self.assertEqual(flags, {"post.at": False, "dhl.de": False, "dpd.at": True})
+
+    def test_postcode_reaches_a_carrier_that_takes_one(self):
+        seen = []
+
+        def lookup(number, postcode=None):
+            seen.append((number, postcode))
+            return {"tracking_number": number, "found": True}
+
+        CARRIERS["dpd.at"] = replace(CARRIERS["dpd.at"], lookup=lookup)
+        self.addCleanup(lambda: CARRIERS.__setitem__("dpd.at", providers.DPD_AT))
+        self.get("/api/track?carrier=dpd.at&number=08000000000014&postcode=1000")
+        self.get("/api/track?carrier=dpd.at&number=08000000000014&postcode=")
+        self.get("/api/track?carrier=dpd.at&number=08000000000014")
+        self.assertEqual(seen, [("08000000000014", "1000"), ("08000000000014", None), ("08000000000014", None)])
+
+    def test_postcode_is_not_passed_to_a_carrier_without_that_option(self):
+        self.fake_lookup(lambda n: {"tracking_number": n, "found": True})
+        status, _, _ = self.get("/api/track?carrier=post.at&number=RR123456789AT&postcode=1000")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.calls, ["RR123456789AT"])
+
+    def test_malformed_postcode_is_a_400(self):
+        status, _, body = self.get("/api/track?carrier=dpd.at&number=08000000000014&postcode=80")
+        self.assertEqual(status, 400)
+        self.assertIn("four digits", json.loads(body)["error"])
 
     def test_unknown_carrier_is_rejected_without_lookup(self):
         self.fake_lookup(lambda n: {})
