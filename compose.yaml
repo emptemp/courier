@@ -10,3 +10,11 @@ services:
     # Nothing is published to the internet. Reach it through an SSH tunnel (see the notes).
     network_mode: host
     restart: unless-stopped
+    volumes:
+      # The saved parcel list (SQLite). Survives rebuilds and `down --rmi all`.
+      # `docker compose down -v` deletes it.
+      - parcel-data:/app/data
+
+volumes:
+  parcel-data:
+    name: parcel-data     # fixed name, so the backup command in the README can find it

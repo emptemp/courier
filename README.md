@@ -9,15 +9,17 @@ A self-hosted dashboard for tracking 5–10 parcels. A static page (`index.html`
 ```
 index.html, styles.css, app.js   the page (no build step, no framework)
 scraper/
-  server.py            local HTTP service: serves the page + JSON API
+  server.py            local HTTP service: serves the page, the parcel list API and the carrier lookups
+  parcel_store.py      the saved parcel list, in SQLite (stdlib sqlite3, no extra dependency)
   providers.py         carrier registry; turns raw results into one shared summary
   postat_tracker.py    post.at GraphQL client (the original scraper; unchanged)
   dhl_tracker.py       dhl.de client: calls the tracking app's JSON API (no browser)
   dpd_tracker.py       dpd.at client: calls the mydpd.at parcel search endpoint (no browser)
-  test_postat_tracker.py, test_tracker_service.py, test_dhl_tracker.py, test_dpd_tracker.py   offline unittest suites
+  test_postat_tracker.py, test_tracker_service.py, test_parcels_api.py, test_dhl_tracker.py, test_dpd_tracker.py   offline unittest suites
   requirements.txt     requests>=2.31 (server.py itself is stdlib only)
+data/                  parcels.db, the saved parcel list (created on first start; git-ignored)
 .venv/                 local virtualenv (created per machine; git-ignored, not part of the code)
-.gitignore             ignores .venv/, __pycache__/, editor/OS junk
+.gitignore             ignores .venv/, data/, __pycache__/, editor/OS junk
 ```
 
 ## Running the server
@@ -42,6 +44,8 @@ python scraper/server.py --port 9000    # another port
 ```
 
 Stop it with Ctrl+C. You don't need to activate the venv if you call its interpreter directly: `.venv/bin/python scraper/server.py`.
+
+The saved parcel list is in `data/parcels.db` (SQLite, created on the first start). Use `--db /some/file.db` to keep it somewhere else. Back up that one file to back up the list.
 
 The server only binds to 127.0.0.1 (`--host` accepts only `127.0.0.1` or `localhost`). It also rejects any request whose `Host` header is not `127.0.0.1:<port>` or `localhost:<port>`, with HTTP 403. This is intentional: it stops other machines and DNS-rebinding pages from using it.
 
@@ -138,7 +142,7 @@ Test and reload: `sudo nginx -t && sudo systemctl reload nginx`.
 **5. Open `https://<your-domain>/courier/`** (the trailing slash matters; without it nginx redirects you).
 
 Things to know:
-- **Parcel data is per address.** Parcels are saved in the browser's localStorage, which is tied to the origin. Parcels saved at `127.0.0.1:8765` (SSH tunnel) do not show up at the domain URL. Export the CSV from the old address and import it at the new one.
+- **The parcel list lives on the server**, so every address and device shows the same list. Nothing needs copying between addresses. A list an older version kept in one browser moves to the server automatically, once, when the server's list is empty. Open the page at the address where those parcels were saved to move them. Otherwise export the CSV there and import it here.
 - **Revoking a device:** the CA is the only trust anchor, so you cannot revoke one device alone. Delete the old `.p12` files, run `rm ~/courier-certs/ca.*`, run `deploy/make-client-certs.sh <the devices you still want>`, copy the new `ca.crt` to the vserver, and reload nginx. Every remaining device then needs its new `.p12`.
 - **iOS home-screen web apps** keep their own storage and may not offer the client certificate. Test from Safari itself, not from an icon on the home screen.
 
@@ -216,7 +220,7 @@ sudo nginx -t && sudo systemctl reload nginx
   ```
 
 Things to know for this option:
-- Parcel data is per origin, so the new address starts empty. Export the CSV from the old address and import it at the new one.
+- The parcel list is on the server, so the new address shows the same list with no copying. A list still in an old browser copy moves over once, as described above.
 - If you already added the `/courier/` block from the path setup above, delete it. It does no harm to keep, but it's unused.
 - Port 8765 stays closed in the firewall. Only 80 and 443 need to be open.
 
@@ -235,7 +239,9 @@ docker compose up -d --build
 docker compose down --rmi all
 ```
 
-This removes the container and the image. Parcel data lives in the browser (the CSV file or localStorage), not on the server, so nothing is lost. To delete the code as well, run `cd .. && rm -rf courier`.
+This removes the container and the image. The parcel list is in the `parcel-data` volume, which stays. To delete the list too, run `docker compose down -v` (this cannot be undone; export a CSV first if you want a copy). To delete the code as well, run `cd .. && rm -rf courier`.
+
+**Back up the list:** `docker run --rm -v parcel-data:/data -v "$PWD":/backup alpine cp /data/parcels.db /backup/parcels-backup.db`. Or use Export CSV in the Storage dialog.
 
 ## How it works
 
@@ -243,10 +249,12 @@ This removes the container and the image. Parcel data lives in the browser (the 
 browser (app.js)
    │  GET /api/carriers                           → [{id, name, pattern, example, tracking_url}]
    │  GET /api/track?carrier=post.at&number=…     → summary JSON
+   │  GET|POST /api/parcels, PATCH|DELETE /api/parcels/<number>, PUT /api/parcels
    ▼
 server.py ──► providers.py ──┬─► postat_tracker.py ──► https://api.post.at/sendungen/sv/graphql/public
-                             ├─► dhl_tracker.py    ──► https://www.dhl.de/int-verfolgen/data/{config,search}
-                             └─► dpd_tracker.py    ──► https://www.mydpd.at/jws.php/parcel/search
+   │                         ├─► dhl_tracker.py    ──► https://www.dhl.de/int-verfolgen/data/{config,search}
+   │                         └─► dpd_tracker.py    ──► https://www.mydpd.at/jws.php/parcel/search
+   ├─► parcel_store.py ──► data/parcels.db (SQLite: the saved list)
    └─ also serves index.html, app.js, styles.css (whitelisted files only)
 ```
 
@@ -269,11 +277,15 @@ server.py ──► providers.py ──┬─► postat_tracker.py ──► htt
 
 ## Front-end storage
 
-- **Source of truth:** a CSV file, linked with the File System Access API. Chromium only (Chrome/Edge). The page keeps the file handle in IndexedDB. After a restart the browser may ask for permission again, which the notice bar's **Reconnect** button handles.
-- **Fallback:** the CSV text is always cached in `localStorage` (`parcelTracker.csv`). Firefox and Safari use only this, plus **Export CSV** and **Import CSV** in the Storage dialog.
-- **Columns** (order matters): `tracking_number,label,carrier,sender,destination,status,status_label,est_delivery,last_event,last_location,last_event_time,last_checked,added_at,postcode`. Unknown columns are ignored when reading, so old CSVs still load (a missing `postcode` reads as empty). The old `registered` column is gone. `postcode` is the recipient's postcode as typed, in plain text in the CSV. Status detail and history are not saved: they are fetched on every lookup.
+- **Source of truth:** the server's SQLite file, `data/parcels.db`, through `parcel_store.py`. Every browser and device uses the same list. The page loads it on start and sends each change as it happens: adding and deleting, renaming, and each status refresh. Only the changed columns are sent, so a rename made in another tab is not overwritten.
+- **API:** `GET /api/parcels` (the list, in order), `POST /api/parcels` (add; the server checks the carrier, the number pattern, the postcode and duplicates, and answers 409 for a duplicate), `PATCH /api/parcels/<number>` (only `label`, `sender`, `destination` and the lookup fields; the number, `added_at` and `postcode` are fixed), `DELETE /api/parcels/<number>`, and `PUT /api/parcels` (replace the whole list; used by Import).
+- **Writes must be JSON.** Requests with another `Content-Type` get 415. A plain HTML form on another site cannot send JSON without a CORS preflight, which the server never grants, so it cannot change the list.
+- **Failures:** if a save fails, the notice bar says so and the change stays on screen until you reload. If the service is down when the page opens, the notice bar offers **Retry**.
+- **Migration:** an older version kept the list as CSV text in `localStorage` (`parcelTracker.csv`). On load, if the server's list is empty and that copy exists, the page sends it to the server once and removes the copy. It does not run again.
+- **Export / Import:** the Storage dialog downloads the list as CSV and replaces the list from a CSV file. Export is the backup route. Import asks for confirmation before it replaces anything.
+- **Columns** (order matters in CSV): `tracking_number,label,carrier,sender,destination,status,status_label,est_delivery,last_event,last_location,last_event_time,last_checked,added_at,postcode`. Unknown columns are ignored when reading, so old CSVs still load (a missing `postcode` reads as empty). The old `registered` column is gone. `postcode` is the recipient's postcode as typed, in plain text. Status detail and history are not saved: they are fetched on every lookup.
 - **Typed values win:** `label`, `sender` and `destination` typed by the user are never overwritten by carrier data. Blank sender/destination fields are filled from the carrier.
-- **Never write a file we couldn't parse.** If the linked CSV has no `tracking_number` header, the page shows an error and leaves the file alone.
+- **Never store a list we couldn't read.** A CSV without a `tracking_number` column is refused on Import, and the list stays as it was.
 
 ## Tests
 
@@ -285,7 +297,7 @@ From the project root, with the venv:
 
 Or from inside `scraper/`: `python -m unittest -v test_postat_tracker test_tracker_service`.
 
-Currently 135 tests. They are fully offline: the carrier lookup is stubbed, the DHL and DPD clients get a fake session, and the HTTP tests run the real `TrackerServer` on a random port. The DHL fixtures are built from field names in DHL's app bundle, not captured from a live response. The DPD fixtures copy the shape of a live `parcel/search` response, with synthetic numbers and places. The front-end has no automated test in the repo. The logic and UI were checked with a throwaway Playwright + Node harness outside the project, so any front-end change needs a manual check in a browser.
+Currently 167 tests. They are fully offline: the carrier lookup is stubbed, the DHL and DPD clients get a fake session, and the HTTP tests run the real `TrackerServer` on a random port with a temporary database. `test_parcels_api.py` covers the saved list (the store and the `/api/parcels` routes). The DHL fixtures are built from field names in DHL's app bundle, not captured from a live response. The DPD fixtures copy the shape of a live `parcel/search` response, with synthetic numbers and places. The front-end has no automated test in the repo. The logic and UI were checked with a throwaway Playwright + Node harness outside the project, so any front-end change needs a manual check in a browser.
 
 ## Adding a carrier
 
@@ -297,7 +309,7 @@ Currently 135 tests. They are fully offline: the carrier lookup is stubbed, the 
 ## Known gaps and cautions
 
 - **The DPD carrier link does not open the parcel.** `tracking_url` for dpd.at is `https://www.mydpd.at/webpaket`, the Austrian parcel page. Its search box takes the number only as typed input (a JavaScript form, no URL parameter was found), so the user pastes the number. Find a per-parcel URL before changing this. The post.at and DHL links use the same URLs the scrapers report as `source_url`. Those links were checked for HTTP 200 only, not opened in a logged-in or real browser.
-- **dpd.at: the parcel lookup lives on mydpd.at.** The search box on dpd.at redirects to `https://www.mydpd.at/` and drops the number. `dpd_tracker.py` makes the same POST the tracker page makes, to `https://www.mydpd.at/jws.php/parcel/search`, with the number as a JSON string. It is an unofficial endpoint, like post.at. On 2026-11-27 the VM got plain JSON with no captcha or bot check. If one appears, stop and report it, following the DHL rule: do not get past it.
+- **dpd.at: the parcel lookup lives on mydpd.at.** The search box on dpd.at redirects to `https://www.mydpd.at/` and drops the number. `dpd_tracker.py` makes the same POST the tracker page makes, to `https://www.mydpd.at/jws.php/parcel/search`, with the number as a JSON string. It is an unofficial endpoint, like post.at. On 2026-11-27 the VM got plain JSON with no captcha or bot check. 
 - **A 15-digit input is not found, and that is deliberate.** DPD parcel numbers have 14 digits, and the site's own placeholder says so. For a 15-digit input, `parcel/search` answers with a *different* parcel, and `parcel/refresh` answers with nothing. The client never shows another parcel's data: it returns `found: false` with a warning. The user's parcel was typed with one digit too many. Its 14-digit form is the real one and is found normally.
 - **Some made-up numbers come back as found.** `00000000000000` and `99999999999999` return lifecycle data, but neighbouring numbers such as `08123456789090` (not found) and `08123456789091` (found) behave like real parcels. So a "found" answer for the all-zero or all-nines pattern may be placeholder data, and it is not proof of a real parcel.
 - **DPD's status mapping is partly verified.** Live responses showed lifecycle state 1 ("handed over to DPD") and state 2 ("on its way"), with `state.name` values ORDER_DATA, HANDOVER, DRIVER_PICKUP and ON_THE_WAY. Stage 5 = delivered, `state.delivered` = delivered, and `return`/`isRetoure` = returned are read from the page's JavaScript and are **not** seen on a real delivered or returned parcel. `out_for_delivery` and `ready_for_pickup` are not produced yet, because no verified signal exists for them.
@@ -315,13 +327,14 @@ Currently 135 tests. They are fully offline: the carrier lookup is stubbed, the 
 - **Sender and destination are often empty.** The real test parcel (`1041523456789012345601`) returns `null` for both. Post fills them only sometimes, so this is expected.
 - **Test parcel:** `1041523456789012345601` is a real post.at parcel. Its status is "Posted", in transit. Its estimate is 30 Nov 2026. Useful for live checks, but its status will change over time.
 - **Server has no auth of its own.** It relies on loopback binding and the Host check. On the vserver, the only public path is nginx with client certificates (see "Public access through nginx with client certificates"). Don't change `--host` to allow other interfaces unless that check is in front of it.
-- **Front-end file-linking** (Create/Open CSV, Reconnect) has not been exercised with the native file picker, only the fallback path. Test it manually in Chrome.
+- **The saved list is one database on the server.** Changes are saved one parcel at a time, and a failed save leaves the change on screen until a reload. Status is still refreshed only when the page loads or **Refresh status** is pressed, so nothing updates while the page is closed.
 - **Git:** the repo is new. `.gitignore` excludes `.venv/`, `__pycache__/`, and macOS `._*` metadata files. Only the first draft is committed so far.
 
 ## Debugging quick reference
 
 ```sh
 curl -s http://127.0.0.1:8765/api/carriers
+curl -s http://127.0.0.1:8765/api/parcels
 curl -s "http://127.0.0.1:8765/api/track?carrier=post.at&number=1041523456789012345601"
 curl -s "http://127.0.0.1:8765/api/track?carrier=dhl.de&number=00340412345678901234"
 curl -s "http://127.0.0.1:8765/api/track?carrier=dpd.at&number=<14-digit DPD number>&postcode=<4-digit postcode>"

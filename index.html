@@ -77,13 +77,9 @@
   <dialog id="storageDialog" aria-labelledby="storageTitle">
     <div class="dialog-body">
       <h2 id="storageTitle">Storage</h2>
-      <p id="storageInfo" class="hint"></p>
+      <p class="hint">The list is saved on the tracker server, so every browser and device shows the same one.
+        Export keeps a CSV backup; Import replaces the list with a CSV file.</p>
       <div class="stack">
-        <button id="openCsvBtn" class="btn" type="button">Open existing CSV…</button>
-        <button id="newCsvBtn" class="btn" type="button">Create new CSV…</button>
-        <button id="reconnectBtn" class="btn" type="button">Reconnect CSV file</button>
-        <button id="unlinkBtn" class="btn" type="button">Unlink CSV file</button>
-        <hr>
         <button id="exportBtn" class="btn" type="button">Export CSV (download a copy)</button>
         <label class="btn file-btn">Import CSV…
           <input id="importInput" type="file" accept=".csv,text/csv" hidden>

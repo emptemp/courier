@@ -3,12 +3,14 @@
 /*
  * Parcel Tracker page.
  *
- * Storage  The parcel list is a CSV file. In Chromium-based browsers the page
- *          links to a CSV file on disk (File System Access API) and rewrites it
- *          on every change. Everywhere else, and as a fallback, the CSV text is
- *          cached in localStorage and can be exported/imported by hand.
- * Status   Comes from the local tracker service (scraper/server.py), which runs
- *          the carrier scrapers. The page talks only to that service.
+ * Storage  The tracker service (scraper/server.py) keeps the parcel list in a
+ *          database on the server, so every browser and device sees the same
+ *          list. The page loads the list from there and sends each change back.
+ *          Export/Import CSV in the Storage dialog are for backups and moves.
+ *          An old copy left in this browser's localStorage is moved to the
+ *          server once, when the server's list is empty.
+ * Status   Comes from the same service, which runs the carrier scrapers.
+ *          The page talks only to that service.
  */
 
 /* ───────────────────────── constants ───────────────────────── */
@@ -19,11 +21,10 @@ const CSV_COLUMNS = [
   'last_event_time', 'last_checked', 'added_at', 'postcode',
 ];
 
-const LS_CACHE = 'parcelTracker.csv';
-const IDB_NAME = 'parcel-tracker';
-const IDB_STORE = 'kv';
-const IDB_HANDLE_KEY = 'csvHandle';
-const CSV_TYPES = [{ description: 'CSV file', accept: { 'text/csv': ['.csv'] } }];
+// Columns that can change after a parcel is added. The server refuses the others (number, added time, postcode).
+const EDITABLE_COLUMNS = CSV_COLUMNS.filter(c => !['tracking_number', 'added_at', 'postcode'].includes(c));
+
+const LS_CACHE = 'parcelTracker.csv';   // old browser copy; read once for migration, then removed
 const STAGE_LABELS = ['Label created', 'In transit', 'Out for delivery', 'Delivered'];
 const SERVICE_HELP = 'Start the tracker service with: python scraper/server.py, then open http://127.0.0.1:8765/';
 
@@ -47,22 +48,16 @@ const TRASH_SVG = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" s
 /* ───────────────────────── state ───────────────────────── */
 
 const state = {
-  parcels: [],          // in-memory list, mirrors the CSV
+  parcels: [],          // the list, as last loaded from the server (plus changes not yet confirmed)
   carriers: new Map(),  // carrier id -> { id, name, pattern }, from the service
   serviceError: '',     // set when the tracker service cannot be used
-  fileHandle: null,     // FileSystemFileHandle for the linked CSV (Chromium only)
-  fileReady: false,     // true when writes to fileHandle are allowed
-  fileError: '',        // set when the linked file could not be read or parsed
-  saveError: '',        // last write error message
-  pendingWrite: false,  // changes made while the file was not writable
+  saveError: '',        // set when a change could not be saved to the server
+  info: '',             // one-off message for the notice bar (e.g. a list moved from this browser)
   errors: new Map(),    // tracking number -> last error message (not persisted)
   loading: new Set(),   // tracking numbers currently being refreshed
   openHistory: new Set(), // tracking numbers whose history is unfolded (kept across refreshes)
   lastRefresh: null,
 };
-
-const storageSupported =
-  typeof window !== 'undefined' && 'showOpenFilePicker' in window && 'indexedDB' in window;
 
 /* ───────────────────────── pure helpers (unit-testable) ───────────────────────── */
 
@@ -190,47 +185,35 @@ function formatDateTime(iso) {
 
 const clean = v => String(v ?? '').trim();
 
-/* ───────────────────────── browser storage ───────────────────────── */
+/* ───────────────────────── browser copy (migration only) ───────────────────────── */
 
-function cacheText(text) {
-  try { localStorage.setItem(LS_CACHE, text); } catch { /* storage disabled */ }
-}
-
+/** The CSV text an older version of this page left in this browser, or ''. */
 function readCache() {
   try { return localStorage.getItem(LS_CACHE) || ''; } catch { return ''; }
 }
 
-/* IndexedDB key-value helpers (used to remember the CSV file handle) */
-
-function idbOpen() {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(IDB_NAME, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(IDB_STORE);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
+function clearCache() {
+  try { localStorage.removeItem(LS_CACHE); } catch { /* storage disabled */ }
 }
-
-async function idbRun(mode, fn) {
-  const db = await idbOpen();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(IDB_STORE, mode);
-    const req = fn(tx.objectStore(IDB_STORE));
-    tx.oncomplete = () => { db.close(); resolve(req.result); };
-    tx.onerror = () => { db.close(); reject(tx.error); };
-    tx.onabort = () => { db.close(); reject(tx.error); };
-  });
-}
-
-const idbGet = key => idbRun('readonly', s => s.get(key));
-const idbSet = (key, value) => idbRun('readwrite', s => s.put(value, key));
-const idbDel = key => idbRun('readwrite', s => s.delete(key));
 
 /* ───────────────────────── tracker service ───────────────────────── */
 
 function describeError(err) {
   if (err instanceof TypeError) return `The tracker service isn't reachable. ${SERVICE_HELP}.`;
   return err?.message || String(err);
+}
+
+/** Call the parcel API. Throws an Error whose message is the server's explanation. */
+async function api(path, { method = 'GET', body } = {}) {
+  const init = { method, cache: 'no-store', headers: {} };
+  if (body !== undefined) {
+    init.headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  const res = await fetch(`api/${path}`, init);   // relative: works at / and under /courier/
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `The tracker service answered HTTP ${res.status}`);
+  return data;
 }
 
 async function loadCarriers() {
@@ -260,7 +243,7 @@ async function lookupParcel(p) {
   return data;
 }
 
-/** Refresh the given tracking numbers through the service and persist the result. */
+/** Refresh the given tracking numbers through the service and save the results. */
 async function refreshNumbers(numbers) {
   const targets = state.parcels.filter(p => numbers.includes(p.tracking_number));
   if (!targets.length) return;
@@ -269,6 +252,7 @@ async function refreshNumbers(numbers) {
   renderAll();
 
   const results = await Promise.allSettled(targets.map(lookupParcel));
+  const before = targets.map(snapshotColumns);
   let anyOk = false;
   results.forEach((r, i) => {
     const p = targets[i];
@@ -290,122 +274,81 @@ async function refreshNumbers(numbers) {
   }
   for (const p of targets) state.loading.delete(p.tracking_number);
 
-  await persist();
+  // Save only what this refresh changed, so a rename made in another tab is not overwritten.
+  await Promise.all(targets.map((p, i) => {
+    const changed = changedColumns(before[i], p);
+    return Object.keys(changed).length ? saveParcel(p.tracking_number, changed) : null;
+  }));
   renderAll();
 }
 
 const allNumbers = () => state.parcels.map(p => p.tracking_number);
 
-/* ───────────────────────── CSV persistence ───────────────────────── */
+/* ───────────────────────── saving to the server ───────────────────────── */
 
-let writeQueue = Promise.resolve();
+const snapshotColumns = p => Object.fromEntries(EDITABLE_COLUMNS.map(c => [c, p[c] ?? '']));
 
-/** Save the current list to the browser cache and, if allowed, to the linked CSV file. */
-function persist() {
-  const csv = parcelsToCSV(state.parcels);
-  cacheText(csv);
-
-  if (!state.fileHandle || state.fileError) return writeQueue;   // never touch a file we could not parse
-  if (!state.fileReady) { state.pendingWrite = true; return writeQueue; }
-
-  writeQueue = writeQueue.then(async () => {
-    try {
-      const w = await state.fileHandle.createWritable();
-      await w.write(csv);
-      await w.close();
-      state.pendingWrite = false;
-      state.saveError = '';
-    } catch (err) {
-      state.fileReady = false;
-      state.pendingWrite = true;
-      state.saveError = err?.message || String(err);
-    }
-    renderAll();
-  });
-  return writeQueue;
+/** The editable columns of p that differ from an earlier snapshot. */
+function changedColumns(before, p) {
+  const changed = {};
+  for (const c of EDITABLE_COLUMNS) {
+    const now = p[c] ?? '';
+    if (now !== before[c]) changed[c] = now;
+  }
+  return changed;
 }
 
-/** Replace the in-memory list from CSV text, or record why it could not be used. */
-function applyFileText(text) {
+/**
+ * Save changed columns of one parcel. On failure the message goes to the notice bar;
+ * the list on screen keeps the change. Callers re-render.
+ */
+async function saveParcel(num, fields) {
   try {
-    state.parcels = csvToParcels(text);
-    state.fileReady = true;
-    state.fileError = '';
+    await api(`parcels/${encodeURIComponent(num)}`, { method: 'PATCH', body: fields });
     state.saveError = '';
-    cacheText(parcelsToCSV(state.parcels));
   } catch (err) {
-    state.fileReady = false;
-    state.fileError = `${state.fileHandle?.name || 'The CSV file'} couldn't be read: ${err.message}`;
+    state.saveError = `Couldn't save a change to ${num}: ${describeError(err)}`;
   }
 }
 
-async function readFromFile() {
+/** Load the saved list from the server. Returns false if the service could not be reached. */
+async function loadParcels() {
   try {
-    const file = await state.fileHandle.getFile();
-    applyFileText(await file.text());
+    state.parcels = await api('parcels');
+    state.saveError = '';                  // the screen now matches the server again
+    return true;
   } catch (err) {
-    state.fileReady = false;
-    state.fileError = `${state.fileHandle.name} couldn't be read: ${err.message}`;
+    state.serviceError = describeError(err);
+    return false;
   }
 }
 
-async function ensureWritable(handle) {
-  if ((await handle.queryPermission({ mode: 'readwrite' })) === 'granted') return true;
-  return (await handle.requestPermission({ mode: 'readwrite' })) === 'granted';
-}
+/**
+ * One-time move: a list an older version saved in this browser goes to the server,
+ * but only if the server has no parcels yet. Removed from the browser once it has been saved.
+ */
+async function moveBrowserCopy() {
+  if (state.parcels.length) return;
+  const text = readCache();
+  if (!text.trim()) return;
 
-async function linkHandle(handle, isNew) {
-  if (!(await ensureWritable(handle))) throw new Error('Write permission was not granted.');
-  state.fileHandle = handle;
-  state.fileReady = true;
-  state.fileError = '';
-  state.saveError = '';
-  state.pendingWrite = false;
-  await idbSet(IDB_HANDLE_KEY, handle);
-
-  if (isNew) {
-    await persist();                       // write the current list into the new file
-  } else {
-    const text = await (await handle.getFile()).text();
-    if (text.trim()) applyFileText(text);
-    else await persist();                  // empty file: fill it with the current list
-  }
-  renderAll();
-}
-
-async function linkExisting() {
-  const [handle] = await window.showOpenFilePicker({ types: CSV_TYPES, multiple: false });
-  if (!handle) return;
-  if (state.parcels.length &&
-      !confirm(`Replace the ${state.parcels.length} parcel(s) in this browser with the contents of “${handle.name}”?`)) {
+  let parsed;
+  try {
+    parsed = csvToParcels(text);
+  } catch {
+    clearCache();                          // unreadable leftovers: nothing to move
     return;
   }
-  await linkHandle(handle, false);
-}
+  if (!parsed.length) { clearCache(); return; }
 
-async function createNewFile() {
-  const handle = await window.showSaveFilePicker({ suggestedName: 'parcels.csv', types: CSV_TYPES });
-  if (handle) await linkHandle(handle, true);
-}
-
-async function reconnect() {
-  if (!state.fileHandle) return;
-  if (!(await ensureWritable(state.fileHandle))) throw new Error('Write permission was not granted.');
-  state.saveError = '';
-  if (state.pendingWrite && !state.fileError) {
-    state.fileReady = true;                // our in-memory list is newer than the file
-    await persist();
-  } else {
-    await readFromFile();
+  try {
+    state.parcels = await api('parcels', { method: 'PUT', body: parsed });
+  } catch (err) {
+    state.saveError = `Couldn't move the parcels saved in this browser to the server: ${describeError(err)}`;
+    return;
   }
-  renderAll();
-}
-
-async function unlinkFile() {
-  if (!confirm('Stop saving to this CSV file? The list stays in this browser.')) return;
-  try { await idbDel(IDB_HANDLE_KEY); } catch { /* ignore */ }
-  Object.assign(state, { fileHandle: null, fileReady: false, fileError: '', saveError: '', pendingWrite: false });
-  renderAll();
+  clearCache();
+  state.info = `Moved ${parsed.length} parcel${parsed.length === 1 ? '' : 's'} saved in this browser to the tracker server.`;
 }
 
 function exportCSV() {
@@ -418,15 +361,16 @@ function exportCSV() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** Replace the whole saved list with the parcels in a CSV file. */
 async function importFile(file) {
   const parsed = csvToParcels(await file.text());   // throws on a bad header
   if (state.parcels.length &&
       !confirm(`Replace the current ${state.parcels.length} parcel(s) with ${parsed.length} from “${file.name}”?`)) {
     return;
   }
-  state.parcels = parsed;
+  state.parcels = await api('parcels', { method: 'PUT', body: parsed });
   state.errors.clear();
-  await persist();
+  state.saveError = '';
   renderAll();
 }
 
@@ -463,32 +407,46 @@ async function addParcel() {
     return;
   }
 
-  const p = emptyParcel();
-  Object.assign(p, {
-    tracking_number: num,
-    carrier: carrier.id,
-    label: clean(data.get('label')),
-    sender: clean(data.get('sender')),
-    destination: clean(data.get('destination')),
-    postcode,
-    added_at: new Date().toISOString(),
-  });
-  state.parcels.push(p);
+  let saved;
+  try {
+    saved = await api('parcels', {
+      method: 'POST',
+      body: {
+        carrier: carrier.id,
+        tracking_number: num,
+        label: clean(data.get('label')),
+        sender: clean(data.get('sender')),
+        destination: clean(data.get('destination')),
+        postcode,
+      },
+    });
+  } catch (e) {
+    err.textContent = describeError(e);    // the parcel is added only once the server has saved it
+    return;
+  }
+  state.parcels.push(saved);
   form.reset();
   document.getElementById('addDialog').close();
-  persist();
+  state.saveError = '';
   renderAll();
   refreshNumbers([num]);
 }
 
-function deleteParcel(num) {
+async function deleteParcel(num) {
   const p = state.parcels.find(x => x.tracking_number === num);
   if (!p || !confirm(`Remove “${p.label || num}” from the list?`)) return;
+  try {
+    await api(`parcels/${encodeURIComponent(num)}`, { method: 'DELETE' });
+  } catch (err) {
+    state.saveError = `Couldn't remove ${p.label || num}: ${describeError(err)}`;
+    renderAll();
+    return;
+  }
   state.parcels = state.parcels.filter(x => x !== p);
   state.errors.delete(num);
   state.loading.delete(num);
   state.openHistory.delete(num);
-  persist();
+  state.saveError = '';
   renderAll();
 }
 
@@ -537,7 +495,7 @@ function titleInput(p) {
     onchange: e => {
       p.label = clean(e.target.value);
       e.target.value = p.label;
-      persist();
+      saveParcel(p.tracking_number, { label: p.label }).then(renderNotice);
     },
   });
 }
@@ -631,8 +589,7 @@ function renderStatus() {
   $('parcelCount').textContent = n ? `${n} parcel${n === 1 ? '' : 's'}` : '';
   $('emptyState').classList.toggle('hidden', n > 0);
   $('refreshBtn').disabled = n === 0 || state.loading.size > 0;
-  $('storageStatus').textContent =
-    state.fileHandle && state.fileReady ? `Saved to ${state.fileHandle.name}` : 'Stored in this browser';
+  $('storageStatus').textContent = state.serviceError ? 'Not connected to the tracker server' : 'Saved on the tracker server';
 
   let refreshText = '';
   if (state.loading.size) refreshText = 'Refreshing…';
@@ -643,36 +600,24 @@ function renderStatus() {
 }
 
 function renderNotice() {
-  const name = state.fileHandle?.name || 'the CSV file';
   let text = '';
   let label = '';
   let action = null;
 
   if (location.protocol === 'file:') {
     text = `This page is opened as a file, so tracking and adding parcels won't work. ${SERVICE_HELP}.`;
-    label = '';
   } else if (state.serviceError) {
     text = state.serviceError;
     label = 'Retry';
-    action = () => run(retryService);
-  } else if (state.fileError) {
-    text = `${state.fileError}. Changes are not written to that file until you link a valid CSV.`;
-    label = 'Storage';
-    action = openStorage;
-  } else if (state.fileHandle && !state.fileReady) {
-    text = state.saveError
-      ? `Couldn't save to ${name}: ${state.saveError}.`
-      : `Allow access to ${name} so changes can be saved to it.`;
-    label = 'Reconnect';
-    action = () => run(reconnect);
-  } else if (!storageSupported) {
-    text = "This browser can't write CSV files directly, so changes stay in this browser. Use Storage → Export CSV to keep a copy.";
-    label = 'Storage';
-    action = openStorage;
-  } else if (!state.fileHandle) {
-    text = 'No CSV file is linked, so changes stay in this browser only.';
-    label = 'Link CSV';
-    action = openStorage;
+    action = () => run(connect);
+  } else if (state.saveError) {
+    text = `${state.saveError} Reload to see what the server has.`;
+    label = 'Reload';
+    action = () => location.reload();
+  } else if (state.info) {
+    text = state.info;
+    label = 'Dismiss';
+    action = () => { state.info = ''; renderAll(); };
   }
 
   $('notice').classList.toggle('hidden', !text);
@@ -713,24 +658,6 @@ function renderAll() {
 }
 
 function openStorage() {
-  const linked = !!state.fileHandle;
-  const name = state.fileHandle?.name;
-  let info;
-  if (linked && state.fileReady) {
-    info = `Saving to “${name}”. Every change is written to that file.`;
-  } else if (linked) {
-    info = `“${name}” is linked, but changes are not being written to it right now. ` +
-      (state.fileError || 'Reconnect to allow writing.');
-  } else if (!storageSupported) {
-    info = "This browser can't write files directly. Changes are kept in this browser; use Export CSV to save a copy.";
-  } else {
-    info = 'No CSV file is linked. Changes are kept in this browser until you link a CSV file.';
-  }
-  $('storageInfo').textContent = info;
-  $('openCsvBtn').hidden = !storageSupported;
-  $('newCsvBtn').hidden = !storageSupported;
-  $('reconnectBtn').hidden = !(linked && !state.fileReady);
-  $('unlinkBtn').hidden = !linked;
   $('storageDialog').showModal();
 }
 
@@ -753,47 +680,24 @@ async function run(fn) {
   }
 }
 
-async function retryService() {
-  if (await loadCarriers()) {
-    renderCarrierOptions();
-    renderAll();
-    if (state.parcels.length) await refreshNumbers(allNumbers());
-  } else {
-    renderAll();
-  }
-}
-
 /* ───────────────────────── startup ───────────────────────── */
 
-function loadCache() {
-  try { state.parcels = csvToParcels(readCache()); } catch { state.parcels = []; }
-}
-
-async function init() {
-  loadCache();
-
-  if (storageSupported) {
-    try {
-      state.fileHandle = (await idbGet(IDB_HANDLE_KEY)) || null;
-      // Permission survives a reload only as "prompt", so we read the file only if already granted.
-      if (state.fileHandle &&
-          (await state.fileHandle.queryPermission({ mode: 'readwrite' })) === 'granted') {
-        await readFromFile();
-      }
-    } catch (err) {
-      console.warn('Could not restore the linked CSV file:', err);
-    }
-  }
-
-  renderAll();
-  if (location.protocol === 'file:') return;
-
-  const serviceUp = await loadCarriers();
+/** Connect to the service: carriers, then the saved list, then a status refresh. Also the Retry action. */
+async function connect() {
+  const carriersOk = await loadCarriers();
+  const parcelsOk = await loadParcels();
   renderCarrierOptions();
+  if (parcelsOk) await moveBrowserCopy();
   renderAll();
 
   // Refresh on every page load.
-  if (serviceUp && state.parcels.length) refreshNumbers(allNumbers());
+  if (carriersOk && parcelsOk && state.parcels.length) refreshNumbers(allNumbers());
+}
+
+async function init() {
+  renderAll();
+  if (location.protocol === 'file:') return;
+  await connect();
 }
 
 function bindEvents() {
@@ -807,10 +711,6 @@ function bindEvents() {
   document.querySelectorAll('[data-close]').forEach(b =>
     b.addEventListener('click', () => b.closest('dialog').close()));
 
-  $('openCsvBtn').addEventListener('click', () => run(linkExisting));
-  $('newCsvBtn').addEventListener('click', () => run(createNewFile));
-  $('reconnectBtn').addEventListener('click', () => run(reconnect));
-  $('unlinkBtn').addEventListener('click', () => run(unlinkFile));
   $('exportBtn').addEventListener('click', exportCSV);
   $('importInput').addEventListener('change', e => {
     const file = e.target.files[0];

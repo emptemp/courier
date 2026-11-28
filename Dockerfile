@@ -18,8 +18,10 @@ RUN pip install -r scraper/requirements.txt
 COPY index.html app.js styles.css ./
 COPY scraper/ scraper/
 
-# Run as an unprivileged user.
-RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app
+# Run as an unprivileged user. The parcel list lives in /app/data (SQLite), which must be writable by that user.
+# compose.yaml mounts a named volume there, so the list survives rebuilds.
+RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app \
+    && mkdir -p /app/data && chown app /app/data
 USER app
 
 # Default bind is 127.0.0.1:8765 (loopback only, see README). Keep it that way.

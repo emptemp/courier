@@ -16,3 +16,4 @@ venv
 README.md
 Dockerfile
 compose.yaml
+data

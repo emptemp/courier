@@ -21,3 +21,6 @@ __pycache__/
 *.csr
 *.srl
 *.crt
+
+# Local parcel list (SQLite), created by server.py
+data/

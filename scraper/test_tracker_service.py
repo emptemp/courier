@@ -2,11 +2,14 @@
 
 import http.client
 import json
+import tempfile
 import threading
 import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
+from pathlib import Path
 
+from parcel_store import ParcelStore
 from postat_tracker import PostAtError
 import providers
 from providers import CARRIERS, CarrierError, STATUSES, summarise_postat
@@ -227,7 +230,8 @@ class LookupTests(unittest.TestCase):
 class HttpTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.server = TrackerServer(("127.0.0.1", 0))
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.server = TrackerServer(("127.0.0.1", 0), ParcelStore(Path(cls._tmp.name) / "parcels.db"))
         cls.port = cls.server.server_address[1]
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
@@ -236,6 +240,7 @@ class HttpTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.server.server_close()
+        cls._tmp.cleanup()
 
     def setUp(self):
         self._original = CARRIERS["post.at"]
