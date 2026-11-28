@@ -236,7 +236,7 @@ function describeError(err) {
 async function loadCarriers() {
   let res;
   try {
-    res = await fetch('/api/carriers', { cache: 'no-store' });
+    res = await fetch('api/carriers', { cache: 'no-store' });   // relative: works at / and under /courier/
   } catch (err) {
     state.serviceError = describeError(err);
     return false;
@@ -253,7 +253,7 @@ async function loadCarriers() {
 
 async function lookupParcel(p) {
   const postcode = p.postcode ? `&postcode=${encodeURIComponent(p.postcode)}` : '';   // empty = no postcode given
-  const url = `/api/track?carrier=${encodeURIComponent(p.carrier)}&number=${encodeURIComponent(p.tracking_number)}${postcode}`;
+  const url = `api/track?carrier=${encodeURIComponent(p.carrier)}&number=${encodeURIComponent(p.tracking_number)}${postcode}`;
   const res = await fetch(url, { cache: 'no-store' });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Tracker service returned HTTP ${res.status}`);

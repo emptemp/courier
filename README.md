@@ -62,7 +62,7 @@ Gotchas:
 
 ## Deploying on a vserver (Docker)
 
-The container runs the server on loopback only, with host networking, so nothing is published to the internet. You reach it through an SSH tunnel from your own computer. The server has no login, so do not open port 8765 in the firewall or put a reverse proxy in front of it without adding authentication first.
+The container runs the server on loopback only, with host networking, so nothing is published to the internet. You reach it either through an SSH tunnel from your own computer (below), or through the vserver's nginx with client-certificate login (the section after that). The server itself has no login, so never open port 8765 in the firewall, and never proxy to it without the client-certificate check.
 
 **One-time setup** (Debian/Ubuntu):
 
@@ -91,6 +91,56 @@ ssh -N -L 8765:127.0.0.1:8765 <user>@<vserver>
 ```
 
 Then open **http://127.0.0.1:8765/** in your browser. The port numbers must match, as in the gotchas above.
+
+### Public access through nginx with client certificates
+
+Only devices that hold a client certificate signed by your private CA get past the TLS handshake. Everything else is refused before a request reaches the app. Each device gets its own certificate, so one device can be cut off without touching the others. This assumes the vserver already runs nginx with a TLS certificate for your domain.
+
+**1. Create the CA and one certificate per device.** Do this on a trusted computer, not on the vserver. It needs OpenSSL:
+
+```sh
+deploy/make-client-certs.sh macbook iphone
+```
+
+This writes into `~/courier-certs` (change it with `OUT=/some/dir`). You get `ca.crt`, `ca.key`, and one `<device>.p12` per name. You set a password for each `.p12`, and you need it when you install it. Keep `ca.key` offline, because whoever holds it can sign new devices.
+
+**2. Copy only the CA certificate to the vserver:**
+
+```sh
+scp ~/courier-certs/ca.crt <user>@<vserver>:/tmp/courier-ca.crt
+ssh <user>@<vserver> 'sudo install -m 644 /tmp/courier-ca.crt /etc/nginx/courier-ca.crt && rm /tmp/courier-ca.crt'
+```
+
+**3. Add this to the existing nginx `server` block for your domain** (the one with `listen 443 ssl`):
+
+```nginx
+ssl_client_certificate /etc/nginx/courier-ca.crt;
+ssl_verify_client optional;          # 'optional' keeps the rest of this domain public
+
+location = /courier { return 301 /courier/; }
+
+location /courier/ {
+    if ($ssl_client_verify != SUCCESS) { return 403; }
+    proxy_pass http://127.0.0.1:8765/;     # the trailing slash strips the /courier/ prefix
+    proxy_set_header Host 127.0.0.1:8765;  # the server's Host check requires this
+}
+```
+
+If courier is the only thing on the domain, use `ssl_verify_client on;` and delete the `if` line. Then the handshake itself fails for anyone without a certificate.
+
+Test and reload: `sudo nginx -t && sudo systemctl reload nginx`.
+
+**4. Install a certificate on each device:**
+
+- **MacBook:** double-click `macbook.p12`, enter its password, and add it to the login keychain. Safari and Chrome then offer it when you open the site.
+- **iPhone:** send `iphone.p12` to the phone (AirDrop works), tap it, and allow the profile in Settings → General → VPN & Device Management. Then pick the certificate when Safari asks for it. Delete the `.p12` from Files and Mail afterwards.
+
+**5. Open `https://<your-domain>/courier/`** (the trailing slash matters; without it nginx redirects you).
+
+Things to know:
+- **Parcel data is per address.** Parcels are saved in the browser's localStorage, which is tied to the origin. Parcels saved at `127.0.0.1:8765` (SSH tunnel) do not show up at the domain URL. Export the CSV from the old address and import it at the new one.
+- **Revoking a device:** the CA is the only trust anchor, so you cannot revoke one device alone. Delete the old `.p12` files, run `rm ~/courier-certs/ca.*`, run `deploy/make-client-certs.sh <the devices you still want>`, copy the new `ca.crt` to the vserver, and reload nginx. Every remaining device then needs its new `.p12`.
+- **iOS home-screen web apps** keep their own storage and may not offer the client certificate. Test from Safari itself, not from an icon on the home screen.
 
 **Logs:** `docker compose logs -f`
 
@@ -188,7 +238,7 @@ Currently 135 tests. They are fully offline: the carrier lookup is stubbed, the 
 - **`POSTAT_STATUS` was built from the site's JavaScript bundle.** `deliveryHandOver` was checked against a live parcel. It means "Posted" (dropped off), not delivered, despite the name. `deliveryParked` → delivered is **not** verified against a real parcel.
 - **Sender and destination are often empty.** The real test parcel (`1041523456789012345601`) returns `null` for both. Post fills them only sometimes, so this is expected.
 - **Test parcel:** `1041523456789012345601` is a real post.at parcel. Its status is "Posted", in transit. Its estimate is 30 Nov 2026. Useful for live checks, but its status will change over time.
-- **Server has no auth.** It relies on loopback binding and the Host check. Don't change `--host` to allow other interfaces without adding authentication.
+- **Server has no auth of its own.** It relies on loopback binding and the Host check. On the vserver, the only public path is nginx with client certificates (see "Public access through nginx with client certificates"). Don't change `--host` to allow other interfaces unless that check is in front of it.
 - **Front-end file-linking** (Create/Open CSV, Reconnect) has not been exercised with the native file picker, only the fallback path. Test it manually in Chrome.
 - **Git:** the repo is new. `.gitignore` excludes `.venv/`, `__pycache__/`, and macOS `._*` metadata files. Only the first draft is committed so far.
 

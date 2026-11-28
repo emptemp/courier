@@ -14,3 +14,10 @@ __pycache__/
 # Local tooling
 .idea/
 .vscode/
+
+# Client certificates and private keys (see README: nginx client-certificate setup)
+*.key
+*.p12
+*.csr
+*.srl
+*.crt
