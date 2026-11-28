@@ -66,28 +66,21 @@ body {
   padding-top: 4px;
   padding-bottom: 4px;
 }
-.brand { display: flex; align-items: baseline; gap: 10px; }
+.brand { display: flex; align-items: center; gap: 8px; }
 .brand h1 {
   margin: 0;
   font-size: 13px;
   font-weight: bold;
-  display: flex;
-  align-items: center;
 }
-/* A small pixel parcel, drawn with borders. */
-.brand h1::before {
-  content: "";
-  display: inline-block;
-  width: 11px;
-  height: 11px;
-  margin-right: 7px;
-  border: 1px solid var(--ink);
-  background-image: linear-gradient(var(--ink), var(--ink));
-  background-size: 2px 100%;
-  background-position: center;
-  background-repeat: no-repeat;
+/* The app icon, left of the title. It is a smooth drawing, not pixel art, so it is scaled normally. */
+.app-icon {
+  display: block;
+  height: 24px;
+  width: auto;
 }
-.actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+/* "Status refreshed 04:20 PM", shown just before the Refresh status button. */
+.refresh-status { font-size: 11px; color: var(--muted); white-space: nowrap; }
 
 /* ---------- Buttons (bevelled grey) ---------- */
 .btn {

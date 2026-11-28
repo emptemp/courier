@@ -579,13 +579,27 @@ function laneNode(p) {
   ]);
 }
 
+/**
+ * Display order: the most bars first (furthest along the journey), then the soonest expected delivery.
+ * Problems (no progress, stage -1) go to the bottom, and parcels with no date go last among equals.
+ * Equal parcels keep the saved order. This only changes what is shown, not the saved list.
+ */
+function compareParcels(a, b) {
+  const byProgress = statusView(b).stage - statusView(a).stage;
+  if (byProgress) return byProgress;
+  // YYYY-MM-DD text sorts correctly as text. '￿' puts a missing date after every real one.
+  const ea = a.est_delivery || '￿';
+  const eb = b.est_delivery || '￿';
+  return ea < eb ? -1 : ea > eb ? 1 : 0;
+}
+
 function renderLanes() {
   // A status refresh rebuilds every lane. If a name is being typed, keep focus and caret in it.
   const active = document.activeElement;
   const editing = active?.classList?.contains('title-input') ? active.dataset.num : null;
   const caret = editing ? [active.selectionStart, active.selectionEnd] : null;
 
-  $('lanes').replaceChildren(...state.parcels.map(laneNode));
+  $('lanes').replaceChildren(...[...state.parcels].sort(compareParcels).map(laneNode));
 
   if (editing) {
     const input = document.querySelector(`.title-input[data-num="${CSS.escape(editing)}"]`);
@@ -601,7 +615,9 @@ function renderStatus() {
   $('parcelCount').textContent = n ? `${n} parcel${n === 1 ? '' : 's'}` : '';
   $('emptyState').classList.toggle('hidden', n > 0);
   $('refreshBtn').disabled = n === 0 || state.loading.size > 0;
-  $('storageStatus').textContent = state.serviceError ? 'Not connected to the tracker server' : 'Saved on the tracker server';
+  // The status bar shows only the problem: when the service cannot be reached.
+  $('storageStatus').textContent = state.serviceError ? 'Not connected to the tracker server' : '';
+  $('statusbar').hidden = !state.serviceError;
 
   let refreshText = '';
   if (state.loading.size) refreshText = 'Refreshing…';

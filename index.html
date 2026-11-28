@@ -10,10 +10,12 @@
   <header class="topbar">
     <div class="wrap">
       <div class="brand">
+        <img class="app-icon" src="icons/courier.png" alt="">
         <h1>Courier</h1>
         <span id="parcelCount" class="muted"></span>
       </div>
       <div class="actions">
+        <span id="refreshStatus" class="refresh-status"></span>
         <button id="refreshBtn" class="btn" type="button">Refresh status</button>
         <button id="storageBtn" class="btn" type="button">Storage</button>
         <button id="addBtn" class="btn btn-primary" type="button">+ Add parcel</button>
@@ -29,9 +31,8 @@
       </div>
 
       <div class="window-body">
-        <div class="statusbar">
+        <div id="statusbar" class="statusbar" hidden>
           <span id="storageStatus"></span>
-          <span id="refreshStatus"></span>
         </div>
 
         <div id="notice" class="notice hidden" role="status">

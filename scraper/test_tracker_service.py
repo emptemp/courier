@@ -329,6 +329,11 @@ class HttpTests(unittest.TestCase):
                 self.assertEqual((status, ctype), (200, "image/png"))
                 self.assertTrue(png.startswith(b"\x89PNG"))
 
+    def test_app_icon_is_served(self):
+        status, ctype, png = self.get("/icons/courier.png")
+        self.assertEqual((status, ctype), (200, "image/png"))
+        self.assertTrue(png.startswith(b"\x89PNG"))
+
     def test_only_carrier_logos_are_served_from_icons(self):
         for path in ["/icons/nope.png", "/icons/../app.py", "/icons/dpd.png.bak"]:
             with self.subTest(path=path):

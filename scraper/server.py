@@ -49,7 +49,8 @@ STATIC_FILES = {
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/styles.css": ("styles.css", "text/css; charset=utf-8"),
-    # Only the logos of the registered carriers, nothing else from icons/.
+    # The app icon, plus only the logos of the registered carriers, nothing else from icons/.
+    "/icons/courier.png": ("icons/courier.png", "image/png"),
     **{f"/icons/{c.icon}": (f"icons/{c.icon}", "image/png") for c in CARRIERS.values() if c.icon},
 }
 
