@@ -12,8 +12,12 @@ WORKDIR /app
 
 # Dependencies first, so this layer stays cached while only the code changes.
 # Chromium and its system libraries are installed as root here, into a path the app user can read.
+# Playwright's bundled Node driver needs libatomic1 before `playwright install` can run at all,
+# so it is installed explicitly first (--with-deps only adds the rest).
 COPY scraper/requirements.txt scraper/requirements.txt
-RUN pip install -r scraper/requirements.txt \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && pip install -r scraper/requirements.txt \
     && playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/* \
     && chmod -R a+rX /ms-playwright
