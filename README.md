@@ -142,6 +142,84 @@ Things to know:
 - **Revoking a device:** the CA is the only trust anchor, so you cannot revoke one device alone. Delete the old `.p12` files, run `rm ~/courier-certs/ca.*`, run `deploy/make-client-certs.sh <the devices you still want>`, copy the new `ca.crt` to the vserver, and reload nginx. Every remaining device then needs its new `.p12`.
 - **iOS home-screen web apps** keep their own storage and may not offer the client certificate. Test from Safari itself, not from an icon on the home screen.
 
+### Option B: a dedicated subdomain
+
+The steps above put courier under a path (`https://<domain>/courier/`) inside a domain that already serves other things. To give courier its own address instead (`https://courier.<domain>/`), use a separate nginx config file. Replace `courier.example.com` with your subdomain everywhere below.
+
+**1. DNS:** add an `A` record (and `AAAA` if the vserver has IPv6) for `courier.example.com` pointing at the vserver.
+
+**2. Certificate:** create one for the subdomain, unless you already have a wildcard certificate for `*.example.com`. Do this before step 4, because `nginx -t` fails while the certificate files are missing:
+
+```sh
+sudo certbot certonly --nginx -d courier.example.com
+```
+
+**3. Client CA:** `/etc/nginx/courier-ca.crt` must already be in place (step 2 above).
+
+**4. Create the config file** `/etc/nginx/sites-available/courier`:
+
+```nginx
+# Plain HTTP -> HTTPS
+server {
+    listen 80;
+    listen [::]:80;
+    server_name courier.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name courier.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/courier.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/courier.example.com/privkey.pem;
+
+    # Only devices with a certificate signed by your CA get past the handshake.
+    ssl_client_certificate /etc/nginx/courier-ca.crt;
+    ssl_verify_client on;
+    ssl_verify_depth 1;
+
+    location / {
+        proxy_pass http://127.0.0.1:8765;
+        proxy_set_header Host 127.0.0.1:8765;   # the server's Host check requires this
+        proxy_read_timeout 120s;                 # carrier lookups can be slow
+    }
+}
+```
+
+`ssl_verify_client on` is right here because the subdomain serves only courier. If certbot created `/etc/letsencrypt/options-ssl-nginx.conf`, you can add `include /etc/letsencrypt/options-ssl-nginx.conf;` and `ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;` to the `443` block. They're optional.
+
+**5. Enable the config with a symlink.** nginx reads only the files in `/etc/nginx/sites-enabled/`. That folder holds symlinks that point at the real files in `/etc/nginx/sites-available/`. Edit the file in `sites-available`, and link it once:
+
+```sh
+sudo ln -s /etc/nginx/sites-available/courier /etc/nginx/sites-enabled/courier
+```
+
+`ln -s TARGET LINK` creates the link. Always give the full path to the real file as `TARGET`, so the link still works if you move into another folder. To disable the site later, delete only the link, not the config: `sudo rm /etc/nginx/sites-enabled/courier`.
+
+**6. Test and reload:**
+
+```sh
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+**7. Check it:**
+
+- Without a certificate, the request must be refused. You should get a 400 error with "No required SSL certificate was sent":
+  ```sh
+  curl -v https://courier.example.com/
+  ```
+- With a certificate, you should get JSON. curl can read the `.p12` file directly:
+  ```sh
+  curl --cert-type P12 --cert ~/courier-certs/macbook.p12:<password> https://courier.example.com/api/carriers
+  ```
+
+Things to know for this option:
+- Parcel data is per origin, so the new address starts empty. Export the CSV from the old address and import it at the new one.
+- If you already added the `/courier/` block from the path setup above, delete it. It does no harm to keep, but it's unused.
+- Port 8765 stays closed in the firewall. Only 80 and 443 need to be open.
+
 **Logs:** `docker compose logs -f`
 
 **Update:**
