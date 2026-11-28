@@ -286,10 +286,11 @@ class HttpTests(unittest.TestCase):
         status, _, body = self.get("/api/carriers")
         self.assertEqual(status, 200)
         data = json.loads(body)
-        self.assertEqual([c["id"] for c in data], ["post.at", "dhl.de", "dpd.at"])
+        self.assertEqual([c["id"] for c in data], ["post.at", "dhl.de", "dpd.at", "yw56.com.cn"])
         self.assertEqual(data[0]["name"], "Austrian Post")
         self.assertEqual(data[1]["name"], "DHL Paket")
         self.assertEqual(data[2]["name"], "DPD Austria")
+        self.assertEqual(data[3]["name"], "Yanwen")
         self.assertTrue(all(c["example"] for c in data))
 
     def test_carriers_endpoint_has_tracking_links(self):
@@ -344,7 +345,7 @@ class HttpTests(unittest.TestCase):
         status, _, body = self.get("/api/carriers")
         self.assertEqual(status, 200)
         flags = {c["id"]: c["accepts_postcode"] for c in json.loads(body)}
-        self.assertEqual(flags, {"post.at": False, "dhl.de": False, "dpd.at": True})
+        self.assertEqual(flags, {"post.at": False, "dhl.de": False, "dpd.at": True, "yw56.com.cn": False})
 
     def test_postcode_reaches_a_carrier_that_takes_one(self):
         seen = []

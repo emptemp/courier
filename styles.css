@@ -112,7 +112,7 @@ body {
 .btn-primary:active:not(:disabled) {
   box-shadow: 0 0 0 1px var(--ink), inset 1px 1px 0 var(--shade), inset -1px -1px 0 var(--paper);
 }
-.btn:focus-visible, .icon-btn:focus-visible, .pill-link:focus-visible {
+.btn:focus-visible, .icon-btn:focus-visible, .carrier-link:focus-visible {
   outline: 1px dotted var(--ink);
   outline-offset: 3px;
 }
@@ -250,23 +250,22 @@ main.wrap { padding-top: 12px; padding-bottom: 32px; }   /* .wrap sets the side 
   color: var(--muted);
 }
 
-/* A block, so the carrier box below always starts on its own line, as the plain number did. */
-.tracking-link { display: block; width: fit-content; color: var(--ink); text-decoration: underline; }
-.tracking-link:hover { background: var(--ink); color: var(--paper); }
-
-/* Carrier: a small boxed label with the pixel logo. Links invert on hover, like a selected menu item. */
-.pill {
-  display: inline-flex;
+/* The carrier and the parcel number as one raised box: logo, carrier name and number, and the whole box
+   opens the carrier's tracking page. It inverts on hover, like a selected menu item, and sits on its own line. */
+.carrier-card {
+  display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;                     /* fills the parcel column, so every lane's box is the same width */
   margin-top: 6px;
-  padding: 2px 8px 2px 3px;
-  font-size: 11px;
-  line-height: 15px;
+  padding: 3px 8px 3px 5px;
   color: var(--ink);
   background: var(--paper);
-  border: 1px solid var(--ink);
+  border: 0;
   border-radius: 0;
+  box-shadow: 0 0 0 1px var(--ink), inset 1px 1px 0 var(--paper), inset -1px -1px 0 var(--shade);
+  text-decoration: none;
 }
 /* The logos are pixel art at their native size (32 cells). Shown unscaled, every cell stays a whole number of pixels. */
 .carrier-logo {
@@ -274,8 +273,21 @@ main.wrap { padding-top: 12px; padding-bottom: 32px; }   /* .wrap sets the side 
   flex: none;
   image-rendering: pixelated;
 }
-.pill-link { text-decoration: none; }
-.pill-link:hover { background: var(--ink); color: var(--paper); }
+.carrier-text {
+  display: grid;
+  min-width: 0;
+  line-height: 14px;
+}
+.carrier-name { font-size: 11px; font-weight: bold; }
+.carrier-number { font-size: 11px; overflow-wrap: anywhere; }
+.carrier-arrow { font-size: 11px; align-self: flex-start; }
+.carrier-link:hover {
+  background: var(--ink);
+  color: var(--paper);
+}
+.carrier-link:active {
+  box-shadow: 0 0 0 1px var(--ink), inset 1px 1px 0 var(--shade), inset -1px -1px 0 var(--paper);
+}
 
 .badge { font-weight: bold; font-size: 12px; }
 .badge::before {

@@ -1,17 +1,22 @@
-# Courier: static page + carrier lookup service (stdlib HTTP server + requests).
+# Courier: static page + carrier lookup service (stdlib HTTP server, requests, and Playwright for Yanwen).
 FROM python:3.14-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_ROOT_USER_ACTION=ignore
+    PIP_ROOT_USER_ACTION=ignore \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 WORKDIR /app
 
 # Dependencies first, so this layer stays cached while only the code changes.
+# Chromium and its system libraries are installed as root here, into a path the app user can read.
 COPY scraper/requirements.txt scraper/requirements.txt
-RUN pip install -r scraper/requirements.txt
+RUN pip install -r scraper/requirements.txt \
+    && playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/* \
+    && chmod -R a+rX /ms-playwright
 
 # server.py serves index.html, app.js and styles.css from the folder above scraper/,
 # so keep the same layout inside the image.

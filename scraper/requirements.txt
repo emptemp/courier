@@ -1,1 +1,2 @@
 requests>=2.31
+playwright==1.65.2   # Yanwen lookups run the site's own search in headless Chromium

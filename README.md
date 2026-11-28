@@ -2,7 +2,7 @@
 
 A self-hosted dashboard for tracking 5–10 parcels. A static page (`index.html`, `styles.css`, `app.js`) shows a lane per parcel. Live status comes from a small local Python service, `scraper/server.py`, which runs our carrier scrapers.
 
-**Carriers supported:** Austrian Post (post.at), DPD Austria (dpd.at) and DHL Paket Germany (dhl.de). DPD works against the live service, but its status mapping is only partly verified: see "Known gaps". DHL is **not verified end-to-end yet**: see "Known gaps". The 17track integration was removed on purpose. Do not bring it back.
+**Carriers supported:** Austrian Post (post.at), DPD Austria (dpd.at), DHL Paket Germany (dhl.de) and Yanwen (yw56.com.cn, the YW56 site). DPD works against the live service, but its status mapping is only partly verified: see "Known gaps". DHL is **not verified end-to-end yet**: see "Known gaps". Yanwen is the only carrier that runs a browser (headless Chromium via Playwright): see "Known gaps". Every logo is a 32 × 32 hard-edged pixel drawing in flat colours. The 17track integration was removed on purpose. Do not bring it back.
 
 ## Layout
 
@@ -16,8 +16,9 @@ scraper/
   postat_tracker.py    post.at GraphQL client (the original scraper; unchanged)
   dhl_tracker.py       dhl.de client: calls the tracking app's JSON API (no browser)
   dpd_tracker.py       dpd.at client: calls the mydpd.at parcel search endpoint (no browser)
-  test_postat_tracker.py, test_tracker_service.py, test_parcels_api.py, test_dhl_tracker.py, test_dpd_tracker.py   offline unittest suites
-  requirements.txt     requests>=2.31 (server.py itself is stdlib only)
+  yanwen_tracker.py Yanwen client (track.yw56.com.cn): types the number into the site's search box in headless Chromium, then parses the results page
+  test_postat_tracker.py, test_tracker_service.py, test_parcels_api.py, test_dhl_tracker.py, test_dpd_tracker.py, test_yanwen_tracker.py   offline unittest suites
+  requirements.txt     requests>=2.31 and playwright (Yanwen only; server.py itself is stdlib only)
 data/                  parcels.db, the saved parcel list (created on first start; git-ignored)
 .venv/                 local virtualenv (created per machine; git-ignored, not part of the code)
 .gitignore             ignores .venv/, data/, __pycache__/, editor/OS junk
@@ -33,9 +34,11 @@ One-time setup, creating `.venv/` in the project root:
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r scraper/requirements.txt
+playwright install chromium                  # Yanwen's browser, once
+sudo .venv/bin/playwright install-deps chromium   # the system libraries Chromium needs, once (needs root)
 ```
 
-On Debian/Ubuntu, `python3 -m venv` needs the `python3-venv` package (`sudo apt install python3-venv`).
+On Debian/Ubuntu, `python3 -m venv` needs the `python3-venv` package (`sudo apt install python3-venv`). Without the last two lines the server still starts, but Yanwen lookups fail with a message saying that Chromium could not start.
 
 Start the service:
 
@@ -254,15 +257,16 @@ browser (app.js)
    ▼
 server.py ──► providers.py ──┬─► postat_tracker.py ──► https://api.post.at/sendungen/sv/graphql/public
    │                         ├─► dhl_tracker.py    ──► https://www.dhl.de/int-verfolgen/data/{config,search}
-   │                         └─► dpd_tracker.py    ──► https://www.mydpd.at/jws.php/parcel/search
+   │                         ├─► dpd_tracker.py    ──► https://www.mydpd.at/jws.php/parcel/search
+   │                         └─► yanwen_tracker.py ──► https://track.yw56.com.cn/en/index (headless Chromium: types the number, reads the results page)
    ├─► parcel_store.py ──► data/parcels.db (SQLite: the saved list)
    └─ also serves index.html, app.js, styles.css and icons/ (whitelisted files only)
 ```
 
 - **Refresh:** every page load calls `/api/track` once per parcel, in parallel. The **Refresh status** button does the same. If one lookup fails, that lane keeps its last known data and shows the error.
-- **Add parcel:** the carrier is chosen from `/api/carriers`. The tracking-number pattern comes from the server (`^[A-Za-z0-9]{6,30}$` for post.at, `^[0-9]{10,22}$` for dhl.de, `^[0-9]{14,20}$` for dpd.at), so validation lives in one place. The input placeholder shows the carrier's `example` number.
+- **Add parcel:** the carrier is chosen from `/api/carriers`. The tracking-number pattern comes from the server (`^[A-Za-z0-9]{6,30}$` for post.at, `^[0-9]{10,22}$` for dhl.de, `^[0-9]{14,20}$` for dpd.at, `^[A-Z]{2}[0-9]{9}[A-Z]{2}$` for yw56.com.cn), so validation lives in one place. The input placeholder shows the carrier's `example` number.
 - **Postcode (optional, DPD only):** the Add dialog shows a Postcode box when the carrier has `accepts_postcode: true` in `/api/carriers` (only dpd.at does). Empty means no postcode: the parcel is tracked as before. A wrong postcode (DPD does not accept it) gives the same unknown details plus a warning in the lane. A correct one unlocks sender, recipient, the status detail and the full history. The page checks the postcode is four digits before it saves. Once added it cannot be edited in the page: delete the parcel and add it again.
-- **Lane layout:** each parcel shows a name (click it to type; saved on blur or Enter, Escape undoes), then the tracking number, then the carrier name. The name is the `label` column, so it is saved like any other field. The carrier shows its pixel logo (`icon` in `/api/carriers`) and name; clicking it opens the carrier's website (`website`) in a new tab. Clicking the tracking number opens the carrier's tracking page (`tracking_url`, with `{number}` replaced by the tracking number) in a new tab. The page only fills in values the service gives it; it does not hard-code any carrier URL. **Order:** the lanes are sorted automatically for display: most bars first (the furthest along the journey, so a delivered parcel is at the top), then the soonest expected delivery, then the rest. Problems and parcels nobody has checked yet go to the bottom. The saved list keeps its own order; only the display changes.
+- **Lane layout:** each parcel shows a name (click it to type; saved on blur or Enter, Escape undoes), then one carrier box: the carrier's pixel logo (`icon` in `/api/carriers`), its name and the tracking number, in one System 7 style box. The whole box is one link to the carrier's tracking page, opening in a new tab. Where `tracking_url` has `{number}` (post.at, dhl.de), the number is put into that link. Where it does not (dpd.at, yw56.com.cn), the link opens the carrier's tracking page and the user pastes the number there. The name is the `label` column, so it is saved like any other field. The carrier's `website` is no longer shown in the lane. The page only fills in values the service gives it; it does not hard-code any carrier URL. **Order:** the lanes are sorted automatically for display: most bars first (the furthest along the journey, so a delivered parcel is at the top), then the soonest expected delivery, then the rest. Problems and parcels nobody has checked yet go to the bottom. The saved list keeps its own order; only the display changes.
 - **Summary contract** (`providers.summarise_*`): one dict with these keys: `carrier`, `carrier_name`, `tracking_number`, `found`, `retrieved_at`, `source_url`, `status`, `status_label`, `estimated_delivery` (YYYY-MM-DD), `sender`, `destination`, `last_event`, `last_location`, `last_event_time` (UTC ISO), `status_detail` (the carrier's longer status text, plain), `events` (the history, newest first, each `{time, text, location}`), `warnings`. `status_detail` and `events` are empty unless the carrier provides them; only dpd.at does, and only from a verified record.
 - **Normalised `status`** is one of: `unknown`, `created`, `in_transit`, `out_for_delivery`, `ready_for_pickup`, `delivered`, `attention`, `exception`. `app.js` (`STATUS_VIEW`) maps each one to a progress stage and a colour. `status_label` holds the carrier's own wording and is shown instead when present.
 - **Not found** is a normal result (`found: false`), not an error. The lane then keeps its earlier details and shows a note.
@@ -298,7 +302,7 @@ From the project root, with the venv:
 
 Or from inside `scraper/`: `python -m unittest -v test_postat_tracker test_tracker_service`.
 
-Currently 170 tests. They are fully offline: the carrier lookup is stubbed, the DHL and DPD clients get a fake session, and the HTTP tests run the real `TrackerServer` on a random port with a temporary database. `test_parcels_api.py` covers the saved list (the store and the `/api/parcels` routes). The DHL fixtures are built from field names in DHL's app bundle, not captured from a live response. The DPD fixtures copy the shape of a live `parcel/search` response, with synthetic numbers and places. The front-end has no automated test in the repo. The logic and UI were checked with a throwaway Playwright + Node harness outside the project, so any front-end change needs a manual check in a browser.
+Currently 206 tests. They are fully offline: the carrier lookup is stubbed, the DHL and DPD clients get a fake session, the Yanwen tests give the tracker a fake results page and never start a browser, and the HTTP tests run the real `TrackerServer` on a random port with a temporary database. `test_parcels_api.py` covers the saved list (the store and the `/api/parcels` routes). The DHL fixtures are built from field names in DHL's app bundle, not captured from a live response. The DPD fixtures copy the shape of a live `parcel/search` response, with synthetic numbers and places. The front-end has no automated test in the repo. The logic and UI were checked with a throwaway Playwright + Node harness outside the project, so any front-end change needs a manual check in a browser.
 
 ## Adding a carrier
 
@@ -309,7 +313,7 @@ Currently 170 tests. They are fully offline: the carrier lookup is stubbed, the 
 
 ## Known gaps and cautions
 
-- **The DPD carrier link does not open the parcel.** `tracking_url` for dpd.at is `https://www.mydpd.at/webpaket`, the Austrian parcel page. Its search box takes the number only as typed input (a JavaScript form, no URL parameter was found), so the user pastes the number. Find a per-parcel URL before changing this. The post.at and DHL links use the same URLs the scrapers report as `source_url`. Those links were checked for HTTP 200 only, not opened in a logged-in or real browser.
+- **The DPD carrier link does not open the parcel.** `tracking_url` for dpd.at is `https://www.mydpd.at/webpaket`, the Austrian parcel page. Its search box takes the number only as typed input (a JavaScript form, no URL parameter was found), so the user pastes the number. Checked again: `https://www.mydpd.at/?f=parcel.load&p=<number>&v=info` redirects to `https://www.mydpd.at/meine-pakete` (the logged-in parcel list), so there is no public per-parcel link to use. The post.at and DHL links use the same URLs the scrapers report as `source_url`. Those links were checked for HTTP 200 only, not opened in a logged-in or real browser.
 - **dpd.at: the parcel lookup lives on mydpd.at.** The search box on dpd.at redirects to `https://www.mydpd.at/` and drops the number. `dpd_tracker.py` makes the same POST the tracker page makes, to `https://www.mydpd.at/jws.php/parcel/search`, with the number as a JSON string. It is an unofficial endpoint, like post.at. On 2026-11-27 the VM got plain JSON with no captcha or bot check. 
 - **A 15-digit input is not found, and that is deliberate.** DPD parcel numbers have 14 digits, and the site's own placeholder says so. For a 15-digit input, `parcel/search` answers with a *different* parcel, and `parcel/refresh` answers with nothing. The client never shows another parcel's data: it returns `found: false` with a warning. The user's parcel was typed with one digit too many. Its 14-digit form is the real one and is found normally.
 - **Some made-up numbers come back as found.** `00000000000000` and `99999999999999` return lifecycle data, but neighbouring numbers such as `08123456789090` (not found) and `08123456789091` (found) behave like real parcels. So a "found" answer for the all-zero or all-nines pattern may be placeholder data, and it is not proof of a real parcel.
@@ -329,6 +333,14 @@ Currently 170 tests. They are fully offline: the carrier lookup is stubbed, the 
 - **Test parcel:** `1041523456789012345601` is a real post.at parcel. Its status is "Posted", in transit. Its estimate is 30 Nov 2026. Useful for live checks, but its status will change over time.
 - **Server has no auth of its own.** It relies on loopback binding and the Host check. On the vserver, the only public path is nginx with client certificates (see "Public access through nginx with client certificates"). Don't change `--host` to allow other interfaces unless that check is in front of it.
 - **The saved list is one database on the server.** Changes are saved one parcel at a time, and a failed save leaves the change on screen until a reload. Status is still refreshed only when the page loads or **Refresh status** is pressed, so nothing updates while the page is closed.
+- **Yanwen runs a real browser, and that is deliberate.** The site (YW56, Yanwen, at `track.yw56.com.cn`) lists a parcel only when its own search script has built the request. That script adds a code computed from the number, and a plain HTTP request without it gets an empty page. So `yanwen_tracker.py` does what a visitor does: headless Chromium opens `/en/index`, types the number into `#numbers_en`, presses `#search`, and parses the results page. The code is never made, copied or sent by our own code. Do not replace this with a direct HTTP request: that means copying the site's client-side request signing, which this project does not do.
+  - **Cost:** the first lookup starts Chromium (about 6 s here). Later ones are a few seconds each. Lookups run one at a time on one browser, so several Yanwen parcels on a page load take turns. Requests to other hosts, fonts and media are blocked; images are not, because the search link is sized by its image.
+  - **Setup:** the browser and its system libraries must exist on the server (see the setup section). Without them, Yanwen lookups show a message that Chromium could not start; the other carriers are not affected.
+  - **Verified:** the browser path, for the parcel UL123456789YP, returned the status and all 9 history lines. An unknown number is listed by the site with the status "查询不到" (not found, no history); the client reports that as `found: false`.
+  - **Status mapping:** only "运输途中" (in transit) was checked against a live parcel. The other status words come from the site's own filter labels and are not yet seen on a parcel in that state. "追踪结束" (end of tracking) is left as unknown, because it does not say whether the parcel was delivered.
+  - **Logo:** `icons/yanwen.png` is Yanwen's mark, pixelated to 32 × 32 with hard edges and one flat blue, on a transparent background, to match the other carriers' logos. Redo it from the source image if the mark changes.
+  - **Tracking link:** like DPD, the carrier's link opens the site's front page without the number. The site does not pre-fill its search box from a `nums` parameter (checked in the browser), so the user pastes the number there.
+  - **Not tested here:** the Docker image. This machine could not reach the Docker daemon, so `docker compose up -d --build` with the Chromium step is untested.
 - **Git:** the repo is new. `.gitignore` excludes `.venv/`, `__pycache__/`, and macOS `._*` metadata files. Only the first draft is committed so far.
 
 ## Debugging quick reference
@@ -339,6 +351,7 @@ curl -s http://127.0.0.1:8765/api/parcels
 curl -s "http://127.0.0.1:8765/api/track?carrier=post.at&number=1041523456789012345601"
 curl -s "http://127.0.0.1:8765/api/track?carrier=dhl.de&number=00340412345678901234"
 curl -s "http://127.0.0.1:8765/api/track?carrier=dpd.at&number=<14-digit DPD number>&postcode=<4-digit postcode>"
+curl -s "http://127.0.0.1:8765/api/track?carrier=yw56.com.cn&number=UL123456789YP"   # Yanwen: starts Chromium on the first call
 ```
 
 - Connection refused → the server isn't running on the VM (or the tunnel is down).

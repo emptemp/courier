@@ -24,18 +24,23 @@ from __future__ import annotations
 import html
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import yanwen_tracker
 import dhl_tracker
 import dpd_tracker
 import postat_tracker
+from yanwen_tracker import YanwenError
 from dhl_tracker import DhlDeError
 from dpd_tracker import DpdError
 from postat_tracker import PostAtError
 
-__all__ = ["CARRIERS", "Carrier", "CarrierError", "STATUSES", "summarise_dhl", "summarise_dpd", "summarise_postat"]
+__all__ = [
+    "CARRIERS", "Carrier", "CarrierError", "STATUSES",
+    "summarise_yanwen", "summarise_dhl", "summarise_dpd", "summarise_postat",
+]
 
 # Normalised statuses shared with the page (see STATUS_VIEW in app.js).
 STATUSES = (
@@ -499,6 +504,104 @@ def summarise_dpd(result: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+
+# Yanwen's status words: the page's own Chinese values (its status filters, and the
+# `status` attribute on each parcel) -> (normalised status, the page's English label).
+# "运输途中" (in transit) was checked against a live parcel. The others come from the site's
+# status filters and are not yet checked against a parcel in that state. "追踪结束" (end of
+# tracking) does not say whether the parcel was delivered, so it is not guessed.
+YANWEN_STATUS = {
+    "查询不到": ("unknown", "Not_Found"),
+    "制单完成": ("created", "Info_Received"),
+    "运输途中": ("in_transit", "In_Transportation"),
+    "正在派送": ("out_for_delivery", "Out_For_Delivery"),
+    "到达待取": ("ready_for_pickup", "Available_For_Pick_Up"),
+    "投递成功": ("delivered", "Delivered"),
+    "追踪结束": ("unknown", "End_of_Tracking"),
+    "投递失败": ("attention", "Undelivered"),
+    "包裹异常": ("exception", "Exception"),
+    "包裹退回": ("exception", "Returned"),
+}
+
+
+def _gmt_offset(text: str) -> timezone | None:
+    """Yanwen's offset text ("+08", "-05", "+0530", "+05:30") as a timezone. None if unusable."""
+    match = re.fullmatch(r"([+-])(\d{2}):?(\d{2})?", text)
+    if match is None:
+        return None
+    sign, hours, minutes = match.groups()
+    delta = timedelta(hours=int(hours), minutes=int(minutes or 0))
+    try:
+        return timezone(-delta if sign == "-" else delta)
+    except ValueError:   # an offset of a day or more
+        return None
+
+
+def _yanwen_time(text: str, gmt: str) -> datetime | None:
+    """A Yanwen event time ("2026-11-28 08:02:00") with its GMT offset ("+08") as an aware datetime."""
+    if not text or not gmt:
+        return None
+    try:
+        moment = datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    offset = _gmt_offset(gmt)
+    return moment.replace(tzinfo=offset) if offset else None
+
+
+def _yanwen_events(entries: Any) -> list[dict[str, str]]:
+    """Every history line, newest first, as ``{time, text, location}``. Yanwen gives no location."""
+    if not isinstance(entries, list):
+        return []
+    dicts = [e for e in entries if isinstance(e, dict)]
+    timed = [(_yanwen_time(_text(e.get("time")), _text(e.get("gmt"))), i, e) for i, e in enumerate(dicts)]
+    # Same-time lines keep the page's own order (the page lists the newer one first).
+    timed.sort(key=lambda t: (t[0] or _UTC_MIN, -t[1]), reverse=True)
+    return [
+        {
+            "time": moment.astimezone(timezone.utc).isoformat(timespec="seconds") if moment else "",
+            "text": _text(e.get("text")),
+            "location": "",
+        }
+        for moment, _, e in timed
+    ]
+
+
+def summarise_yanwen(result: dict[str, Any]) -> dict[str, Any]:
+    """Convert a ``yanwen_tracker.track()`` result into the shared summary shape.
+
+    The page gives the status and the full history for every parcel it lists, so both
+    are filled in when the parcel is found. It gives no sender, destination or estimate.
+    """
+    common = {
+        "carrier": result["carrier"],
+        "carrier_name": "Yanwen",
+        "tracking_number": result["tracking_number"],
+        "retrieved_at": result["retrieved_at"],
+        "source_url": result["source_url"],
+        "warnings": [str(e.get("message", "")) for e in result.get("errors", []) if isinstance(e, dict)],
+    }
+
+    shipment = result.get("shipment")
+    if not result.get("found") or not shipment:
+        return _summary(found=False, status="unknown", status_label="Not found by Yanwen", **common)
+
+    key = _text(shipment.get("status_key"))
+    # A status word we have not mapped is shown as the carrier wrote it.
+    status, label = YANWEN_STATUS.get(key, ("unknown", key))
+    events = _yanwen_events(shipment.get("events"))
+    latest = events[0] if events else {}
+    return _summary(
+        found=True,
+        status=status,
+        status_label=label,
+        last_event=latest.get("text", ""),
+        last_event_time=latest.get("time", ""),
+        events=events,
+        **common,
+    )
+
+
 def _lookup_postat(tracking_number: str) -> dict[str, Any]:
     try:
         result = postat_tracker.track(tracking_number)
@@ -521,6 +624,14 @@ def _lookup_dpd(tracking_number: str, postcode: str | None = None) -> dict[str, 
     except DpdError as exc:
         raise CarrierError(str(exc)) from exc
     return summarise_dpd(result)
+
+
+def _lookup_yanwen(tracking_number: str) -> dict[str, Any]:
+    try:
+        result = yanwen_tracker.track(tracking_number)
+    except YanwenError as exc:
+        raise CarrierError(str(exc)) from exc
+    return summarise_yanwen(result)
 
 
 # Pages the page links to when a user clicks a carrier name. These open in a browser tab,
@@ -561,4 +672,17 @@ DPD_AT = Carrier(
     accepts_postcode=True,
 )
 
-CARRIERS: dict[str, Carrier] = {carrier.id: carrier for carrier in (POST_AT, DHL_DE, DPD_AT)}
+# Yanwen's site has no per-parcel link to open: its search box takes the number as typed
+# input, so the user pastes it there, as for DPD. The site is the YW56 (Yanwen) tracking page.
+YANWEN = Carrier(
+    id="yw56.com.cn",
+    website="https://www.yw56.com.cn/en/",
+    icon="yanwen.png",
+    name="Yanwen",
+    number_pattern=yanwen_tracker.TRACKING_NUMBER_RE.pattern,
+    lookup=_lookup_yanwen,
+    tracking_url="https://track.yw56.com.cn/en/index",
+    example="UL100000001YP",
+)
+
+CARRIERS: dict[str, Carrier] = {carrier.id: carrier for carrier in (POST_AT, DHL_DE, DPD_AT, YANWEN)}

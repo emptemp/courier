@@ -500,27 +500,30 @@ function titleInput(p) {
   });
 }
 
-/** The tracking number. Opens the carrier's tracking page in a new tab when the service gave us a link. */
-function trackingNumberNode(p) {
-  const href = trackingUrl(state.carriers.get(p.carrier), p.tracking_number);
-  if (!href) return h('div', { class: 'mono' }, p.tracking_number);
-  return h('a', {
-    class: 'mono tracking-link', href, target: '_blank', rel: 'noopener noreferrer',
-    title: 'Open the tracking page in a new tab',
-  }, p.tracking_number);
-}
-
-/** The carrier's logo and name. Opens the carrier's website in a new tab when the service gave us one. */
+/**
+ * The carrier's logo, name and the parcel number, as one box that is one link to the carrier's
+ * tracking page. Where the carrier takes the number in its URL ({number} in tracking_url), the
+ * number goes into the link; otherwise the link opens the carrier's tracking page and the number
+ * is shown to be pasted there.
+ */
 function carrierNode(p) {
   const carrier = state.carriers.get(p.carrier);
   const name = carrierName(p.carrier);
   const logo = carrier?.icon ? h('img', { class: 'carrier-logo', src: carrier.icon, alt: '' }) : null;
-  const site = carrier?.website || '';
-  if (!site) return h('span', { class: 'pill carrier' }, [logo, name]);
+  const text = h('span', { class: 'carrier-text' }, [
+    h('span', { class: 'carrier-name' }, name),
+    h('span', { class: 'carrier-number mono' }, p.tracking_number),
+  ]);
+  const href = trackingUrl(carrier, p.tracking_number);
+  if (!href) return h('span', { class: 'carrier-card' }, [logo, text]);
+
+  const takesNumber = (carrier.tracking_url || '').includes('{number}');
+  const title = takesNumber
+    ? `Track ${p.tracking_number} on ${name} (opens in a new tab)`
+    : `Open the ${name} tracking page (opens in a new tab). Paste the number ${p.tracking_number} there`;
   return h('a', {
-    class: 'pill pill-link carrier', href: site, target: '_blank', rel: 'noopener noreferrer',
-    title: `Open ${name} website in a new tab`,
-  }, [logo, name, h('span', { 'aria-hidden': 'true' }, ' ↗')]);
+    class: 'carrier-card carrier-link', href, target: '_blank', rel: 'noopener noreferrer', title,
+  }, [logo, text, h('span', { class: 'carrier-arrow', 'aria-hidden': 'true' }, '↗')]);
 }
 
 /** The carrier's full event history, newest first, folded away. Shown only when the carrier gave one. */
@@ -552,7 +555,6 @@ function laneNode(p) {
   return h('li', { class: 'lane', 'data-tone': tone }, [
     h('div', { class: 'cell cell-parcel', 'data-label': 'Parcel' }, [
       titleInput(p),
-      trackingNumberNode(p),
       carrierNode(p),
     ]),
     h('div', { class: 'cell cell-status', 'data-label': 'Status' }, [
