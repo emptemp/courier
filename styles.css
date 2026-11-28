@@ -14,6 +14,7 @@
   --shade: #808080;                /* bevel shadow, dotted rules */
   --muted: #444444;                /* secondary text, still high contrast on white */
   --selected-face: #bbbbbb;        /* a pressed button */
+  --hover-face: #444444;           /* a hovered carrier box: dark grey, not black */
 
   /* Dither patterns (images only, so they can sit in any background shorthand). */
   --dither-50: repeating-conic-gradient(#000 0 25%, #fff 0 50%);   /* 50% checker */
@@ -282,9 +283,11 @@ main.wrap { padding-top: 12px; padding-bottom: 32px; }   /* .wrap sets the side 
 .carrier-number { font-size: 11px; overflow-wrap: anywhere; }
 .carrier-arrow { font-size: 11px; align-self: flex-start; }
 .carrier-link:hover {
-  background: var(--ink);
+  background: var(--hover-face);
   color: var(--paper);
 }
+/* .mono gives the number its own grey, which would stay grey on the hover background. Let it inherit the inverted colour. */
+.carrier-link:hover .carrier-number { color: inherit; }
 .carrier-link:active {
   box-shadow: 0 0 0 1px var(--ink), inset 1px 1px 0 var(--shade), inset -1px -1px 0 var(--paper);
 }
