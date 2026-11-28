@@ -1,322 +1,481 @@
-/* ---------- Theme tokens ---------- */
+/* ==========================================================================
+   Courier, in the System 7 style.
+   Black, white and grey only. Status is shown by a dither pattern as well as
+   by its text, so nothing depends on colour. Bevels and title bars are built
+   from box-shadow and repeating gradients, so the page needs no images.
+   ========================================================================== */
+
+/* ---------- Tokens ---------- */
 :root {
   color-scheme: light;
-  --bg: #f4f5f7;
-  --surface: #ffffff;
-  --surface-2: #f8f9fb;
-  --text: #1b1f27;
-  --muted: #6b7280;
-  --border: #e2e5ea;
-  --todo: #dfe3e9;
-  --accent: #2563eb;
-  --accent-text: #ffffff;
-  --ok: #15803d;
-  --info: #0369a1;
-  --warn: #b45309;
-  --bad: #b91c1c;
-  --shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
-  --radius: 12px;
-  --cols: minmax(190px, 1.1fr) minmax(250px, 1.7fr) minmax(120px, 0.8fr) minmax(190px, 1.2fr) 40px;
-}
+  --ink: #000000;
+  --paper: #ffffff;
+  --face: #dddddd;                 /* button and dialog grey */
+  --shade: #808080;                /* bevel shadow, dotted rules */
+  --muted: #444444;                /* secondary text, still high contrast on white */
+  --selected-face: #bbbbbb;        /* a pressed button */
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --bg: #0e1116;
-    --surface: #161a22;
-    --surface-2: #1c212b;
-    --text: #e6e9ef;
-    --muted: #9aa3b2;
-    --border: #2a303c;
-    --todo: #343b48;
-    --accent: #5b8cff;
-    --accent-text: #0b1020;
-    --ok: #4ade80;
-    --info: #38bdf8;
-    --warn: #fbbf24;
-    --bad: #f87171;
-    --shadow: none;
-  }
-}
+  /* Dither patterns (images only, so they can sit in any background shorthand). */
+  --dither-50: repeating-conic-gradient(#000 0 25%, #fff 0 50%);   /* 50% checker */
+  --dither-diag: repeating-linear-gradient(45deg, #000 0 1px, #fff 1px 3px);
+  --dither-dense: repeating-linear-gradient(#000 0 2px, #fff 2px 3px);
+  --title-stripes: repeating-linear-gradient(#000 0 1px, #fff 1px 2px);
 
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #0e1116;
-  --surface: #161a22;
-  --surface-2: #1c212b;
-  --text: #e6e9ef;
-  --muted: #9aa3b2;
-  --border: #2a303c;
-  --todo: #343b48;
-  --accent: #5b8cff;
-  --accent-text: #0b1020;
-  --ok: #4ade80;
-  --info: #38bdf8;
-  --warn: #fbbf24;
-  --bad: #f87171;
-  --shadow: none;
+  --font-ui: Chicago, Geneva, "Lucida Grande", Verdana, "DejaVu Sans", sans-serif;
+  --font-mono: Monaco, "Courier New", "DejaVu Sans Mono", monospace;
+
+  --cols: minmax(180px, 1.1fr) minmax(240px, 1.7fr) minmax(110px, 0.8fr) minmax(170px, 1.2fr) 36px;
 }
 
 /* ---------- Base ---------- */
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-}
 .hidden { display: none !important; }
 .muted { color: var(--muted); }
-.wrap { max-width: 1200px; margin: 0 auto; padding: 0 16px; }
+.wrap { max-width: 1200px; margin: 0 auto; padding: 0 12px; }
 
-/* ---------- Top bar ---------- */
+body {
+  margin: 0;
+  background-color: var(--paper);
+  background-image: var(--dither-50);   /* the desktop */
+  background-size: 2px 2px;
+  color: var(--ink);
+  font: 12px/1.3 var(--font-ui);
+  /* Turn off grey anti-aliasing on macOS so text looks stepped, like the original.
+     Other browsers ignore these two properties. Remove them if the text is hard to read. */
+  -webkit-font-smoothing: none;
+  font-smooth: never;
+}
+::selection { background: var(--ink); color: var(--paper); }
+
+/* ---------- Menu bar (top) ---------- */
 .topbar {
   position: sticky;
   top: 0;
   z-index: 5;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  background: var(--paper);
+  border-bottom: 2px solid var(--ink);
 }
 .topbar .wrap {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px;
-  min-height: 60px;
+  gap: 4px 12px;
+  min-height: 34px;
+  padding-top: 4px;
+  padding-bottom: 4px;
 }
 .brand { display: flex; align-items: baseline; gap: 10px; }
-.brand h1 { margin: 0; font-size: 18px; font-weight: 650; }
-.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.brand h1 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: bold;
+  display: flex;
+  align-items: center;
+}
+/* A small pixel parcel, drawn with borders. */
+.brand h1::before {
+  content: "";
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-right: 7px;
+  border: 1px solid var(--ink);
+  background-image: linear-gradient(var(--ink), var(--ink));
+  background-size: 2px 100%;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+.actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
-/* ---------- Buttons ---------- */
+/* ---------- Buttons (bevelled grey) ---------- */
 .btn {
   font: inherit;
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 12px;
-  cursor: pointer;
+  color: var(--ink);
+  background-color: var(--face);
+  border: 1px solid var(--ink);
+  border-radius: 6px;
+  padding: 2px 10px;
+  min-height: 22px;
+  cursor: default;
   white-space: nowrap;
+  box-shadow: inset 1px 1px 0 var(--paper), inset -1px -1px 0 var(--shade);
 }
-.btn:hover { background: var(--surface-2); }
-.btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.btn-primary { background: var(--accent); color: var(--accent-text); border-color: transparent; }
-.btn-primary:hover { filter: brightness(1.07); background: var(--accent); }
-.btn:focus-visible, .icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.btn:active:not(:disabled) {
+  background-color: var(--selected-face);
+  box-shadow: inset 1px 1px 0 var(--shade), inset -1px -1px 0 var(--paper);
+}
+.btn:disabled {
+  color: var(--shade);
+  text-shadow: 1px 1px 0 var(--paper);
+}
+/* The default button: a heavy outline ring, as in System 7 dialogs. */
+.btn-primary {
+  margin: 1px;
+  font-weight: bold;
+  box-shadow: 0 0 0 1px var(--ink), inset 1px 1px 0 var(--paper), inset -1px -1px 0 var(--shade);
+}
+.btn-primary:active:not(:disabled) {
+  box-shadow: 0 0 0 1px var(--ink), inset 1px 1px 0 var(--shade), inset -1px -1px 0 var(--paper);
+}
+.btn:focus-visible, .icon-btn:focus-visible, .pill-link:focus-visible {
+  outline: 1px dotted var(--ink);
+  outline-offset: 3px;
+}
 .file-btn { display: inline-block; text-align: center; }
-.stack { display: grid; gap: 8px; }
-hr { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
+.stack { display: grid; gap: 6px; }
+hr { border: 0; border-top: 1px dotted var(--ink); margin: 4px 0; }
 
-/* ---------- Status + notices ---------- */
-main { padding-top: 4px; padding-bottom: 40px; }
+/* ---------- Window (the parcel list) ---------- */
+main.wrap { padding-top: 12px; padding-bottom: 32px; }   /* .wrap sets the side padding */
+.window {
+  background: var(--paper);
+  border: 1px solid var(--ink);
+  /* A white gap, then a black outline: the window sits off the desktop. */
+  box-shadow: 0 0 0 1px var(--paper), 0 0 0 2px var(--ink);
+}
+.titlebar {
+  position: relative;
+  height: 21px;
+  background-color: var(--paper);
+  background-image: var(--title-stripes);
+  border-bottom: 1px solid var(--ink);
+}
+.close-box {
+  position: absolute;
+  left: 6px;
+  top: 4px;
+  width: 11px;
+  height: 11px;
+  background: var(--paper);
+  border: 1px solid var(--ink);
+}
+.title-plate {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: 0 10px;
+  line-height: 14px;
+  font-weight: bold;
+  white-space: nowrap;
+  background: var(--paper);
+  border: 1px solid var(--ink);
+}
+.window-body { padding: 0; }
+
 .statusbar {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  gap: 8px;
-  padding: 12px 0 4px;
-  font-size: 13px;
-  color: var(--muted);
+  gap: 4px 12px;
+  padding: 3px 8px;
+  font-size: 11px;
+  background: var(--face);
+  border-bottom: 1px solid var(--ink);
 }
+
 .notice {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin: 8px 0 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--warn);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--warn) 12%, var(--surface));
-  font-size: 14px;
+  gap: 8px 12px;
+  margin: 8px;
+  padding: 8px 10px;
+  background: var(--paper);
+  border: 3px double var(--ink);   /* the double rule of a System 7 alert */
+  font-size: 12px;
 }
 
-/* ---------- Swimlanes ---------- */
+/* ---------- List (columns and rows) ---------- */
 .lane-header,
 .lane {
   display: grid;
   grid-template-columns: var(--cols);
-  gap: 16px;
 }
 .lane-header {
-  padding: 12px 18px 6px;
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--muted);
+  background: var(--face);
+  border-bottom: 1px solid var(--ink);
+  font-size: 11px;
+  font-weight: bold;
 }
+.lane-header > span { padding: 2px 8px; }
+.lane-header > span + span { border-left: 1px solid var(--shade); }
+
 .lanes {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: grid;
-  gap: 10px;
 }
 .lane {
-  --tone: var(--muted);
-  align-items: center;
-  padding: 14px 18px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-left: 4px solid var(--tone);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
+  /* Each status has its own dither fill, so the state is readable in black and white. */
+  --tone-fill: var(--paper);
+  align-items: start;
+  background: var(--paper);
+  border-bottom: 1px solid var(--ink);
 }
-.lane[data-tone="ok"]   { --tone: var(--ok); }
-.lane[data-tone="info"] { --tone: var(--info); }
-.lane[data-tone="warn"] { --tone: var(--warn); }
-.lane[data-tone="bad"]  { --tone: var(--bad); }
+.lane[data-tone="ok"]   { --tone-fill: var(--ink); }
+.lane[data-tone="info"] { --tone-fill: var(--dither-50) 0 0 / 2px 2px; }
+.lane[data-tone="warn"] { --tone-fill: var(--dither-diag); }
+.lane[data-tone="bad"]  { --tone-fill: var(--dither-dense); }
 
-.cell { min-width: 0; overflow-wrap: anywhere; }
+.lane > .cell { min-width: 0; padding: 6px 8px; overflow-wrap: anywhere; }
+.lane > .cell + .cell { border-left: 1px dotted var(--shade); }
+.cell-actions { display: flex; justify-content: flex-end; padding: 4px 5px; }
+
 /* Parcel name: looks like text, shows its edge on hover and focus. The selector is
    scoped to .lane so it beats the global input[type="text"] rule. */
 .lane .title-input {
   display: block;
-  width: calc(100% + 12px);
-  margin: -3px -6px;
-  padding: 2px 6px;
+  width: calc(100% + 10px);
+  margin: -2px -5px;
+  padding: 1px 4px;
   font: inherit;
-  font-weight: 600;
-  color: var(--text);
+  font-weight: bold;
+  color: var(--ink);
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 0;
+  box-shadow: none;
   cursor: text;
   text-overflow: ellipsis;
 }
-.lane .title-input::placeholder { color: var(--muted); font-weight: 400; font-style: italic; }
-.lane .title-input:hover { border-color: var(--border); }
-.lane .title-input:focus { outline: none; border-color: var(--accent); background: var(--surface-2); }
+.lane .title-input::placeholder { color: var(--muted); font-weight: normal; font-style: italic; }
+.lane .title-input:hover { border: 1px dotted var(--ink); }
+.lane .title-input:focus {
+  outline: none;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  box-shadow: inset 1px 1px 0 var(--shade);
+}
+
 .mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12.5px;
+  font-family: var(--font-mono);
+  font-size: 11px;
   color: var(--muted);
 }
+
+/* A block, so the carrier box below always starts on its own line, as the plain number did. */
+.tracking-link { display: block; width: fit-content; color: var(--ink); text-decoration: underline; }
+.tracking-link:hover { background: var(--ink); color: var(--paper); }
+
+/* Carrier: a small boxed label with the pixel logo. Links invert on hover, like a selected menu item. */
 .pill {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   margin-top: 6px;
-  padding: 2px 9px;
-  font-size: 12px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--muted);
+  padding: 2px 8px 2px 3px;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--ink);
+  border-radius: 0;
 }
-.pill-link { color: var(--info); text-decoration: none; }
-.pill-link:hover { border-color: var(--info); text-decoration: underline; }
-.badge { font-weight: 600; }
+/* The logos are pixel art at their native size (32 cells). Shown unscaled, every cell stays a whole number of pixels. */
+.carrier-logo {
+  display: block;
+  flex: none;
+  image-rendering: pixelated;
+}
+.pill-link { text-decoration: none; }
+.pill-link:hover { background: var(--ink); color: var(--paper); }
+
+.badge { font-weight: bold; font-size: 12px; }
 .badge::before {
   content: "";
   display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-right: 8px;
-  border-radius: 50%;
-  background: var(--tone);
-  vertical-align: 1px;
+  width: 9px;
+  height: 9px;
+  margin-right: 6px;
+  border: 1px solid var(--ink);
+  background: var(--tone-fill);
 }
+
+/* Segmented progress bar, like the blocks of a System 7 progress indicator. */
 .progress {
   list-style: none;
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 4px;
-  margin: 8px 0 6px;
+  gap: 3px;
+  margin: 5px 0 4px;
   padding: 0;
 }
-.progress li { height: 6px; border-radius: 3px; background: var(--todo); }
-.progress li.done { background: var(--tone); }
-.event { font-size: 13.5px; margin-top: 2px; }
-.event-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
-.detail { font-size: 12.5px; color: var(--muted); margin-top: 4px; }
-.history { font-size: 12.5px; margin-top: 6px; }
-.history summary { cursor: pointer; color: var(--muted); }
-.history ol { list-style: none; margin: 6px 0 0; padding: 0 0 0 10px; border-left: 2px solid var(--border); }
-.history li { margin-bottom: 6px; }
+.progress li {
+  height: 9px;
+  background: var(--paper);
+  border: 1px solid var(--ink);
+}
+.progress li.done { background: var(--tone-fill); }
+
+.event { font-size: 12px; margin-top: 2px; }
+.event-meta { font-size: 11px; color: var(--muted); margin-top: 1px; }
+.detail { font-size: 11px; color: var(--muted); margin-top: 3px; }
+.history { font-size: 11px; margin-top: 4px; }
+.history summary { cursor: default; text-decoration: underline; }
+.history ol {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0 0 0 8px;
+  border-left: 1px dotted var(--ink);
+}
+.history li { margin-bottom: 4px; }
 .history .event-meta { margin-top: 0; }
-.error { font-size: 12.5px; color: var(--bad); margin-top: 4px; }
+
+/* An error gets a boxed "!", like a System 7 alert icon. */
+.error {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  margin-top: 4px;
+  font-size: 11px;
+  font-weight: bold;
+}
+.error::before {
+  content: "!";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  line-height: 12px;
+  text-align: center;
+  font-size: 10px;
+  border: 1px solid var(--ink);
+}
 .route > div + div { margin-top: 2px; }
-.cell-actions { display: flex; justify-content: flex-end; }
+
 .icon-btn {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: 26px;
+  height: 26px;
   padding: 0;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  color: var(--muted);
-  cursor: pointer;
+  color: var(--ink);
+  background-color: var(--face);
+  border: 1px solid var(--ink);
+  border-radius: 6px;
+  box-shadow: inset 1px 1px 0 var(--paper), inset -1px -1px 0 var(--shade);
+  cursor: default;
 }
-.icon-btn:hover { color: var(--bad); border-color: var(--border); background: var(--surface-2); }
+.icon-btn svg { width: 14px; height: 14px; }
+.icon-btn:active {
+  background-color: var(--selected-face);
+  box-shadow: inset 1px 1px 0 var(--shade), inset -1px -1px 0 var(--paper);
+}
 
 .empty {
-  margin: 24px 0;
-  padding: 48px 16px;
+  margin: 16px;
+  padding: 24px 12px;
   text-align: center;
-  color: var(--muted);
-  border: 1px dashed var(--border);
-  border-radius: var(--radius);
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px dotted var(--ink);
 }
 
-/* ---------- Dialogs & forms ---------- */
+/* ---------- Dialogs (System 7 alert windows) ---------- */
 dialog {
-  width: min(480px, calc(100% - 32px));
+  width: min(400px, calc(100% - 32px));
   padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--ink);
+  border-radius: 0;
+  background: var(--face);
+  color: var(--ink);
+  box-shadow: 0 0 0 1px var(--paper), 0 0 0 2px var(--ink), 4px 4px 0 2px var(--ink);
 }
-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
-.dialog-body { padding: 20px; }
-.dialog-body h2 { margin: 0 0 14px; font-size: 17px; }
+dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
+.dialog-body { padding: 10px 12px 12px; }
+/* The title bar: striped, with the title on a white plate. */
+.dialog-body h2 {
+  margin: -10px -12px 12px;
+  padding: 3px 0;
+  text-align: center;
+  font-size: 12px;
+  line-height: 14px;
+  background-color: var(--paper);
+  background-image: var(--title-stripes);
+  border-bottom: 1px solid var(--ink);
+}
+.dialog-body h2 span {
+  display: inline-block;
+  padding: 0 10px;
+  background: var(--paper);
+  border: 1px solid var(--ink);
+}
 .field {
   display: grid;
-  gap: 6px;
-  margin-bottom: 12px;
-  font-size: 13px;
-  color: var(--muted);
+  gap: 3px;
+  margin-bottom: 8px;
+  font-size: 11px;
+  color: var(--ink);
 }
 .field span { color: var(--muted); }
+
+/* Sunken text fields: a dark top-left edge and a white bottom-right edge. */
 input[type="text"],
 input[type="password"],
-input[type="url"] {
+input[type="url"],
+select {
   width: 100%;
-  padding: 9px 10px;
+  padding: 3px 5px;
   font: inherit;
-  color: var(--text);
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--ink);
+  border-radius: 0;
+  box-shadow: inset 1px 1px 0 var(--shade);
 }
-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.hint { margin: 0 0 12px; font-size: 12.5px; color: var(--muted); }
-.form-error { min-height: 1em; margin: 0 0 8px; font-size: 13px; color: var(--bad); }
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 22px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='6'%3E%3Cpath d='M0 0h9L4.5 6z' fill='%23000'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 7px center;
+}
+input:focus-visible,
+select:focus-visible {
+  outline: 1px dotted var(--ink);
+  outline-offset: 2px;
+}
+.hint { margin: 0 0 10px; font-size: 11px; color: var(--ink); }
+.form-error {
+  min-height: 1em;
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: bold;
+  color: var(--ink);
+}
 .dialog-actions {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 16px;
+  margin-top: 12px;
 }
 
-/* ---------- Responsive: stack each lane on narrow screens ---------- */
+/* ---------- Narrow screens: each lane becomes a stacked block ---------- */
 @media (max-width: 860px) {
   .lane-header { display: none; }
+  .lanes {
+    display: grid;
+    gap: 6px;
+    padding: 6px 8px;
+  }
   .lane {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
     grid-template-areas:
       "parcel parcel actions"
       "status status status"
       "est route route";
-    gap: 12px 14px;
+    border: 1px solid var(--ink);
   }
+  .lane > .cell,
+  .lane > .cell + .cell { border-left: 0; padding: 6px 8px; }
+  .lane > .cell-status,
+  .lane > .cell-est,
+  .lane > .cell-route { border-top: 1px dotted var(--shade); }
   .cell-parcel  { grid-area: parcel; }
   .cell-status  { grid-area: status; }
   .cell-est     { grid-area: est; }
@@ -325,10 +484,11 @@ input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .cell[data-label]::before {
     content: attr(data-label);
     display: block;
-    margin-bottom: 3px;
-    font-size: 11px;
+    margin-bottom: 2px;
+    font-size: 10px;
+    font-weight: bold;
     text-transform: uppercase;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.04em;
     color: var(--muted);
   }
   .cell-parcel::before,
@@ -336,8 +496,7 @@ input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 }
 
 @media (max-width: 480px) {
-  .wrap { padding: 0 12px; }
-  .topbar .wrap { padding-top: 10px; padding-bottom: 10px; }
+  .wrap { padding: 0 8px; }
+  .topbar .wrap { padding-top: 6px; padding-bottom: 6px; }
   .actions .btn { flex: 1 1 auto; }
-  .lane { padding: 12px 14px; }
 }

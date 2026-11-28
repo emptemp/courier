@@ -1,4 +1,4 @@
-# Parcel tracker: static page + carrier lookup service (stdlib HTTP server + requests).
+# Courier: static page + carrier lookup service (stdlib HTTP server + requests).
 FROM python:3.14-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -16,6 +16,7 @@ RUN pip install -r scraper/requirements.txt
 # server.py serves index.html, app.js and styles.css from the folder above scraper/,
 # so keep the same layout inside the image.
 COPY index.html app.js styles.css ./
+COPY icons/ icons/
 COPY scraper/ scraper/
 
 # Run as an unprivileged user. The parcel list lives in /app/data (SQLite), which must be writable by that user.

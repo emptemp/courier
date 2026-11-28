@@ -1,4 +1,4 @@
-"""Local tracker service: serves the parcel tracker page, keeps the parcel list and runs the carrier lookups.
+"""Local tracker service: serves the Courier page, keeps the parcel list and runs the carrier lookups.
 
 Run it from anywhere, then open the printed address in a browser:
 
@@ -9,7 +9,7 @@ Run it from anywhere, then open the printed address in a browser:
 Endpoints:
 
 - ``GET /``, ``/app.js``, ``/styles.css``: the tracker page (files one level up from this folder)
-- ``GET /api/carriers``: supported carriers, each with its tracking-number pattern, an example number, a ``tracking_url`` template and ``accepts_postcode``
+- ``GET /api/carriers``: supported carriers, each with its tracking-number pattern, an example number, a ``tracking_url`` template, ``accepts_postcode``, the carrier's ``website`` and its ``icon`` (a path under the page)
 - ``GET /api/track?carrier=post.at&number=RR123456789AT``: one normalised summary (see providers.py)
 - ``GET /api/track?carrier=dpd.at&number=…&postcode=1000``: the same, with the recipient's postcode for carriers that accept one; empty means none
 - ``GET /api/parcels``: the saved parcel list, in order
@@ -49,6 +49,8 @@ STATIC_FILES = {
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+    # Only the logos of the registered carriers, nothing else from icons/.
+    **{f"/icons/{c.icon}": (f"icons/{c.icon}", "image/png") for c in CARRIERS.values() if c.icon},
 }
 
 # Same limits as the add form in index.html (label 80, sender/destination 120).
@@ -80,7 +82,7 @@ class TrackerServer(ThreadingHTTPServer):
 
 
 class TrackerHandler(BaseHTTPRequestHandler):
-    server_version = "parcel-tracker"
+    server_version = "courier"
 
     # ---- routing ----
 
@@ -92,7 +94,8 @@ class TrackerHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/carriers":
             self._json(HTTPStatus.OK, [
                 {"id": c.id, "name": c.name, "pattern": c.number_pattern, "example": c.example,
-                 "tracking_url": c.tracking_url, "accepts_postcode": c.accepts_postcode}
+                 "tracking_url": c.tracking_url, "accepts_postcode": c.accepts_postcode,
+                 "website": c.website, "icon": f"icons/{c.icon}" if c.icon else ""}
                 for c in CARRIERS.values()
             ])
         elif parsed.path == "/api/parcels":
@@ -297,7 +300,7 @@ def replace_parcels(store: ParcelStore, body: Any) -> list[dict[str, str]]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Serve the parcel tracker page, its saved list and carrier lookups.")
+    parser = argparse.ArgumentParser(description="Serve the Courier page, its saved list and carrier lookups.")
     parser.add_argument("--host", default="127.0.0.1", choices=LOOPBACK_HOSTS,
                         help="interface to bind (loopback only; default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="port to listen on (default: 8765)")
@@ -307,7 +310,7 @@ def main(argv: list[str] | None = None) -> int:
 
     store = ParcelStore(args.db)
     server = TrackerServer((args.host, args.port), store)
-    print(f"Parcel tracker running at http://127.0.0.1:{args.port}/  (Ctrl+C to stop)")
+    print(f"Courier running at http://127.0.0.1:{args.port}/  (Ctrl+C to stop)")
     print(f"Parcel list: {store.path}")
     try:
         server.serve_forever()

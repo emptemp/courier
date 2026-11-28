@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Parcel Tracker</title>
+  <title>Courier</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <header class="topbar">
     <div class="wrap">
       <div class="brand">
-        <h1>Parcel Tracker</h1>
+        <h1>Courier</h1>
         <span id="parcelCount" class="muted"></span>
       </div>
       <div class="actions">
@@ -22,31 +22,40 @@
   </header>
 
   <main class="wrap">
-    <div class="statusbar">
-      <span id="storageStatus"></span>
-      <span id="refreshStatus"></span>
-    </div>
+    <section class="window">
+      <div class="titlebar" aria-hidden="true">
+        <span class="close-box"></span>
+        <span class="title-plate">Parcels</span>
+      </div>
 
-    <div id="notice" class="notice hidden" role="status">
-      <span id="noticeText"></span>
-      <button id="noticeAction" class="btn" type="button"></button>
-    </div>
+      <div class="window-body">
+        <div class="statusbar">
+          <span id="storageStatus"></span>
+          <span id="refreshStatus"></span>
+        </div>
 
-    <div class="lane-header" aria-hidden="true">
-      <span>Parcel</span>
-      <span>Status</span>
-      <span>Est. delivery</span>
-      <span>Route</span>
-      <span></span>
-    </div>
-    <ol id="lanes" class="lanes"></ol>
-    <p id="emptyState" class="empty hidden">No parcels yet. Click “+ Add parcel” to start tracking.</p>
+        <div id="notice" class="notice hidden" role="status">
+          <span id="noticeText"></span>
+          <button id="noticeAction" class="btn" type="button"></button>
+        </div>
+
+        <div class="lane-header" aria-hidden="true">
+          <span>Parcel</span>
+          <span>Status</span>
+          <span>Est. delivery</span>
+          <span>Route</span>
+          <span></span>
+        </div>
+        <ol id="lanes" class="lanes"></ol>
+        <p id="emptyState" class="empty hidden">No parcels yet. Click “+ Add parcel” to start tracking.</p>
+      </div>
+    </section>
   </main>
 
   <!-- Add parcel -->
   <dialog id="addDialog" aria-labelledby="addTitle">
     <form id="addForm" class="dialog-body" novalidate>
-      <h2 id="addTitle">Add parcel</h2>
+      <h2 id="addTitle"><span>Add parcel</span></h2>
       <label class="field">Carrier
         <select id="carrierSelect" name="carrier"></select>
       </label>
@@ -76,7 +85,7 @@
   <!-- Storage -->
   <dialog id="storageDialog" aria-labelledby="storageTitle">
     <div class="dialog-body">
-      <h2 id="storageTitle">Storage</h2>
+      <h2 id="storageTitle"><span>Storage</span></h2>
       <p class="hint">The list is saved on the tracker server, so every browser and device shows the same one.
         Export keeps a CSV backup; Import replaces the list with a CSV file.</p>
       <div class="stack">

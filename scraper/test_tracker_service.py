@@ -270,7 +270,7 @@ class HttpTests(unittest.TestCase):
         status, ctype, body = self.get("/")
         self.assertEqual(status, 200)
         self.assertIn("text/html", ctype)
-        self.assertIn(b"Parcel Tracker", body)
+        self.assertIn(b"Courier", body)
         status, ctype, _ = self.get("/app.js")
         self.assertEqual((status, ctype), (200, "text/javascript; charset=utf-8"))
         status, ctype, _ = self.get("/styles.css")
@@ -317,6 +317,23 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(ctype, "application/json; charset=utf-8")
         self.assertEqual(json.loads(body), {"tracking_number": "RR123456789AT", "found": True, "status": "delivered"})
         self.assertEqual(self.calls, ["RR123456789AT"])
+
+    def test_carriers_have_a_website_and_a_served_logo(self):
+        status, _, body = self.get("/api/carriers")
+        self.assertEqual(status, 200)
+        for carrier in json.loads(body):
+            with self.subTest(carrier=carrier["id"]):
+                self.assertTrue(carrier["website"].startswith("https://"))
+                self.assertTrue(carrier["icon"].startswith("icons/") and carrier["icon"].endswith(".png"))
+                status, ctype, png = self.get("/" + carrier["icon"])
+                self.assertEqual((status, ctype), (200, "image/png"))
+                self.assertTrue(png.startswith(b"\x89PNG"))
+
+    def test_only_carrier_logos_are_served_from_icons(self):
+        for path in ["/icons/nope.png", "/icons/../app.py", "/icons/dpd.png.bak"]:
+            with self.subTest(path=path):
+                status, _, _ = self.get(path)
+                self.assertEqual(status, 404)
 
     def test_carriers_say_which_ones_accept_a_postcode(self):
         status, _, body = self.get("/api/carriers")

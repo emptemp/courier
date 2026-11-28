@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * Parcel Tracker page.
+ * Courier page.
  *
  * Storage  The tracker service (scraper/server.py) keeps the parcel list in a
  *          database on the server, so every browser and device sees the same
@@ -24,7 +24,7 @@ const CSV_COLUMNS = [
 // Columns that can change after a parcel is added. The server refuses the others (number, added time, postcode).
 const EDITABLE_COLUMNS = CSV_COLUMNS.filter(c => !['tracking_number', 'added_at', 'postcode'].includes(c));
 
-const LS_CACHE = 'parcelTracker.csv';   // old browser copy; read once for migration, then removed
+const LS_CACHE = 'parcelTracker.csv';   // old browser copy; read once for migration, then removed. Key kept from the old name on purpose.
 const STAGE_LABELS = ['Label created', 'In transit', 'Out for delivery', 'Delivered'];
 const SERVICE_HELP = 'Start the tracker service with: python scraper/server.py, then open http://127.0.0.1:8765/';
 
@@ -500,15 +500,27 @@ function titleInput(p) {
   });
 }
 
-/** The carrier name. Opens the carrier's tracking page in a new tab when the service gave us a link. */
-function carrierNode(p) {
-  const name = carrierName(p.carrier);
+/** The tracking number. Opens the carrier's tracking page in a new tab when the service gave us a link. */
+function trackingNumberNode(p) {
   const href = trackingUrl(state.carriers.get(p.carrier), p.tracking_number);
-  if (!href) return h('span', { class: 'pill' }, name);
+  if (!href) return h('div', { class: 'mono' }, p.tracking_number);
   return h('a', {
-    class: 'pill pill-link', href, target: '_blank', rel: 'noopener noreferrer',
-    title: `Open ${name} tracking in a new tab`,
-  }, [name, h('span', { 'aria-hidden': 'true' }, ' ↗')]);
+    class: 'mono tracking-link', href, target: '_blank', rel: 'noopener noreferrer',
+    title: 'Open the tracking page in a new tab',
+  }, p.tracking_number);
+}
+
+/** The carrier's logo and name. Opens the carrier's website in a new tab when the service gave us one. */
+function carrierNode(p) {
+  const carrier = state.carriers.get(p.carrier);
+  const name = carrierName(p.carrier);
+  const logo = carrier?.icon ? h('img', { class: 'carrier-logo', src: carrier.icon, alt: '' }) : null;
+  const site = carrier?.website || '';
+  if (!site) return h('span', { class: 'pill carrier' }, [logo, name]);
+  return h('a', {
+    class: 'pill pill-link carrier', href: site, target: '_blank', rel: 'noopener noreferrer',
+    title: `Open ${name} website in a new tab`,
+  }, [logo, name, h('span', { 'aria-hidden': 'true' }, ' ↗')]);
 }
 
 /** The carrier's full event history, newest first, folded away. Shown only when the carrier gave one. */
@@ -540,7 +552,7 @@ function laneNode(p) {
   return h('li', { class: 'lane', 'data-tone': tone }, [
     h('div', { class: 'cell cell-parcel', 'data-label': 'Parcel' }, [
       titleInput(p),
-      h('div', { class: 'mono' }, num),
+      trackingNumberNode(p),
       carrierNode(p),
     ]),
     h('div', { class: 'cell cell-status', 'data-label': 'Status' }, [

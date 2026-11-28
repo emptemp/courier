@@ -1,4 +1,4 @@
-# Parcel Tracker — notes for the next agent
+# Courier — notes for the next agent
 
 A self-hosted dashboard for tracking 5–10 parcels. A static page (`index.html`, `styles.css`, `app.js`) shows a lane per parcel. Live status comes from a small local Python service, `scraper/server.py`, which runs our carrier scrapers.
 
@@ -8,6 +8,7 @@ A self-hosted dashboard for tracking 5–10 parcels. A static page (`index.html`
 
 ```
 index.html, styles.css, app.js   the page (no build step, no framework)
+icons/               the pixel-art carrier logos (served only for registered carriers)
 scraper/
   server.py            local HTTP service: serves the page, the parcel list API and the carrier lookups
   parcel_store.py      the saved parcel list, in SQLite (stdlib sqlite3, no extra dependency)
@@ -247,7 +248,7 @@ This removes the container and the image. The parcel list is in the `parcel-data
 
 ```
 browser (app.js)
-   │  GET /api/carriers                           → [{id, name, pattern, example, tracking_url}]
+   │  GET /api/carriers                           → [{id, name, pattern, example, tracking_url, accepts_postcode, website, icon}]
    │  GET /api/track?carrier=post.at&number=…     → summary JSON
    │  GET|POST /api/parcels, PATCH|DELETE /api/parcels/<number>, PUT /api/parcels
    ▼
@@ -255,13 +256,13 @@ server.py ──► providers.py ──┬─► postat_tracker.py ──► htt
    │                         ├─► dhl_tracker.py    ──► https://www.dhl.de/int-verfolgen/data/{config,search}
    │                         └─► dpd_tracker.py    ──► https://www.mydpd.at/jws.php/parcel/search
    ├─► parcel_store.py ──► data/parcels.db (SQLite: the saved list)
-   └─ also serves index.html, app.js, styles.css (whitelisted files only)
+   └─ also serves index.html, app.js, styles.css and icons/ (whitelisted files only)
 ```
 
 - **Refresh:** every page load calls `/api/track` once per parcel, in parallel. The **Refresh status** button does the same. If one lookup fails, that lane keeps its last known data and shows the error.
 - **Add parcel:** the carrier is chosen from `/api/carriers`. The tracking-number pattern comes from the server (`^[A-Za-z0-9]{6,30}$` for post.at, `^[0-9]{10,22}$` for dhl.de, `^[0-9]{14,20}$` for dpd.at), so validation lives in one place. The input placeholder shows the carrier's `example` number.
 - **Postcode (optional, DPD only):** the Add dialog shows a Postcode box when the carrier has `accepts_postcode: true` in `/api/carriers` (only dpd.at does). Empty means no postcode: the parcel is tracked as before. A wrong postcode (DPD does not accept it) gives the same unknown details plus a warning in the lane. A correct one unlocks sender, recipient, the status detail and the full history. The page checks the postcode is four digits before it saves. Once added it cannot be edited in the page: delete the parcel and add it again.
-- **Lane layout:** each parcel shows a name (click it to type; saved on blur or Enter, Escape undoes), then the tracking number, then the carrier name. The name is the `label` column, so it is saved like any other field. Clicking the carrier name opens the carrier's tracking page in a new tab. The URL comes from `tracking_url` in `/api/carriers` (`{number}` is replaced by the tracking number). The page only fills in the number; it does not hard-code any carrier URL.
+- **Lane layout:** each parcel shows a name (click it to type; saved on blur or Enter, Escape undoes), then the tracking number, then the carrier name. The name is the `label` column, so it is saved like any other field. The carrier shows its pixel logo (`icon` in `/api/carriers`) and name; clicking it opens the carrier's website (`website`) in a new tab. Clicking the tracking number opens the carrier's tracking page (`tracking_url`, with `{number}` replaced by the tracking number) in a new tab. The page only fills in values the service gives it; it does not hard-code any carrier URL.
 - **Summary contract** (`providers.summarise_*`): one dict with these keys: `carrier`, `carrier_name`, `tracking_number`, `found`, `retrieved_at`, `source_url`, `status`, `status_label`, `estimated_delivery` (YYYY-MM-DD), `sender`, `destination`, `last_event`, `last_location`, `last_event_time` (UTC ISO), `status_detail` (the carrier's longer status text, plain), `events` (the history, newest first, each `{time, text, location}`), `warnings`. `status_detail` and `events` are empty unless the carrier provides them; only dpd.at does, and only from a verified record.
 - **Normalised `status`** is one of: `unknown`, `created`, `in_transit`, `out_for_delivery`, `ready_for_pickup`, `delivered`, `attention`, `exception`. `app.js` (`STATUS_VIEW`) maps each one to a progress stage and a colour. `status_label` holds the carrier's own wording and is shown instead when present.
 - **Not found** is a normal result (`found: false`), not an error. The lane then keeps its earlier details and shows a note.
@@ -297,13 +298,13 @@ From the project root, with the venv:
 
 Or from inside `scraper/`: `python -m unittest -v test_postat_tracker test_tracker_service`.
 
-Currently 167 tests. They are fully offline: the carrier lookup is stubbed, the DHL and DPD clients get a fake session, and the HTTP tests run the real `TrackerServer` on a random port with a temporary database. `test_parcels_api.py` covers the saved list (the store and the `/api/parcels` routes). The DHL fixtures are built from field names in DHL's app bundle, not captured from a live response. The DPD fixtures copy the shape of a live `parcel/search` response, with synthetic numbers and places. The front-end has no automated test in the repo. The logic and UI were checked with a throwaway Playwright + Node harness outside the project, so any front-end change needs a manual check in a browser.
+Currently 169 tests. They are fully offline: the carrier lookup is stubbed, the DHL and DPD clients get a fake session, and the HTTP tests run the real `TrackerServer` on a random port with a temporary database. `test_parcels_api.py` covers the saved list (the store and the `/api/parcels` routes). The DHL fixtures are built from field names in DHL's app bundle, not captured from a live response. The DPD fixtures copy the shape of a live `parcel/search` response, with synthetic numbers and places. The front-end has no automated test in the repo. The logic and UI were checked with a throwaway Playwright + Node harness outside the project, so any front-end change needs a manual check in a browser.
 
 ## Adding a carrier
 
 1. In `scraper/providers.py`, write `summarise_<carrier>(result) -> dict` that returns `_summary(...)`. Map the carrier's status values to `STATUSES` yourself.
 2. Write a `_lookup_<carrier>(number)` that calls the scraper and wraps its errors in `CarrierError`.
-3. Add a `Carrier(id=..., name=..., number_pattern=..., lookup=..., tracking_url=..., example=...)` to `CARRIERS`. `tracking_url` is the carrier's tracking page with `{number}` where the number goes. The page picks it up from `/api/carriers` with no front-end change.
+3. Add a `Carrier(id=..., name=..., number_pattern=..., lookup=..., tracking_url=..., example=..., website=..., icon=...)` to `CARRIERS`. `tracking_url` is the carrier's tracking page with `{number}` where the number goes. `website` is the carrier's home page. `icon` is a file name in `icons/` (a 32-cell pixel logo, PNG, transparent background). The server serves only the icons of registered carriers. The page picks all of these up from `/api/carriers` with no front-end change.
 4. Add offline tests, following `test_tracker_service.py`.
 
 ## Known gaps and cautions

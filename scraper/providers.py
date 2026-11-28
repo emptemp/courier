@@ -119,6 +119,8 @@ class Carrier:
     tracking_url: str                         # carrier's own tracking page; "{number}" is replaced by the number
     example: str = ""                         # shown as the input placeholder, e.g. "RR123456789AT"
     accepts_postcode: bool = False            # the carrier reveals more details when given the recipient's postcode
+    website: str = ""                         # the carrier's own home page, linked from the carrier name
+    icon: str = ""                            # file name in icons/ (the pixel-art logo the page shows)
 
 
 def _summary(
@@ -527,6 +529,8 @@ def _lookup_dpd(tracking_number: str, postcode: str | None = None) -> dict[str, 
 # only takes the number as typed input), so the user pastes the number there.
 POST_AT = Carrier(
     id="post.at",
+    website="https://www.post.at/",
+    icon="austrian-post.png",
     name="Austrian Post",
     number_pattern=postat_tracker.TRACKING_NUMBER_RE.pattern,
     lookup=_lookup_postat,
@@ -536,6 +540,8 @@ POST_AT = Carrier(
 
 DHL_DE = Carrier(
     id="dhl.de",
+    website="https://www.dhl.de/",
+    icon="dhl.png",
     name="DHL Paket",
     number_pattern=dhl_tracker.TRACKING_NUMBER_RE.pattern,
     lookup=_lookup_dhl,
@@ -545,6 +551,8 @@ DHL_DE = Carrier(
 
 DPD_AT = Carrier(
     id="dpd.at",
+    website="https://www.dpd.at/",
+    icon="dpd.png",
     name="DPD Austria",
     number_pattern=dpd_tracker.TRACKING_NUMBER_RE.pattern,
     lookup=_lookup_dpd,

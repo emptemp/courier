@@ -2,10 +2,10 @@
 # Remove:   docker compose down --rmi all
 # Status:   docker compose ps        Logs: docker compose logs -f
 services:
-  parcel-tracker:
+  courier:
     build: .
-    image: parcel-tracker:latest
-    container_name: parcel-tracker
+    image: courier:latest
+    container_name: courier
     # Host networking: the server's 127.0.0.1:8765 becomes the vserver's own loopback.
     # Nothing is published to the internet. Reach it through an SSH tunnel (see the notes).
     network_mode: host
