@@ -29,7 +29,7 @@ A self-hosted dashboard for tracking 5–10 parcels. Each parcel gets a lane wit
 
 On a phone, each parcel is a card:
 
-![Courier on an iPhone](docs/screenshots/iphone.png)
+<img src="docs/screenshots/iphone.png" alt="Courier on an iPhone" width="320">
 
 On a computer, the parcels are a table:
 
