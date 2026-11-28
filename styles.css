@@ -206,7 +206,8 @@ main.wrap { padding-top: 12px; padding-bottom: 32px; }   /* .wrap sets the side 
 .lane {
   /* Each status has its own dither fill, so the state is readable in black and white. */
   --tone-fill: var(--paper);
-  align-items: start;
+  /* Every cell is as tall as the row, so the dotted column dividers run the full height. */
+  align-items: stretch;
   background: var(--paper);
   border-bottom: 1px solid var(--ink);
 }
@@ -481,9 +482,9 @@ select:focus-visible {
   }
   .lane > .cell,
   .lane > .cell + .cell { border-left: 0; padding: 6px 8px; }
-  .lane > .cell-status,
-  .lane > .cell-est,
-  .lane > .cell-route { border-top: 1px dotted var(--shade); }
+  /* Status spans the full width, so its top and bottom rules are each one unbroken line.
+     Est. and Route sit in separate columns, so they draw no rule of their own. */
+  .lane > .cell-status { border-top: 1px dotted var(--shade); border-bottom: 1px dotted var(--shade); }
   .cell-parcel  { grid-area: parcel; }
   .cell-status  { grid-area: status; }
   .cell-est     { grid-area: est; }
