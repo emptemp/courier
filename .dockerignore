@@ -1,0 +1,18 @@
+# Keep the build context small and free of local state.
+.git
+.gitignore
+.dockerignore
+.venv
+venv
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+**/test_*.py
+._*
+**/._*
+.DS_Store
+.idea
+.vscode
+README.md
+Dockerfile
+compose.yaml

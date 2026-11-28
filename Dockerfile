@@ -1,0 +1,28 @@
+# Parcel tracker: static page + carrier lookup service (stdlib HTTP server + requests).
+FROM python:3.14-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /app
+
+# Dependencies first, so this layer stays cached while only the code changes.
+COPY scraper/requirements.txt scraper/requirements.txt
+RUN pip install -r scraper/requirements.txt
+
+# server.py serves index.html, app.js and styles.css from the folder above scraper/,
+# so keep the same layout inside the image.
+COPY index.html app.js styles.css ./
+COPY scraper/ scraper/
+
+# Run as an unprivileged user.
+RUN useradd --system --uid 10001 --no-create-home app
+USER app
+
+# Default bind is 127.0.0.1:8765 (loopback only, see README). Keep it that way.
+CMD ["python", "scraper/server.py"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/carriers', timeout=4)"
