@@ -60,6 +60,55 @@ Gotchas:
 - **Keep the port numbers equal.** The Host check compares against the port the server listens on. If you tunnel with `-L 9000:127.0.0.1:8765`, the browser sends `Host: 127.0.0.1:9000` and gets a 403. Either keep 8765 on both ends, or start the server with `--port 9000` on the VM and tunnel `-L 9000:127.0.0.1:9000`.
 - A 403 page is this Host check, not a bug in the page.
 
+## Deploying on a vserver (Docker)
+
+The container runs the server on loopback only, with host networking, so nothing is published to the internet. You reach it through an SSH tunnel from your own computer. The server has no login, so do not open port 8765 in the firewall or put a reverse proxy in front of it without adding authentication first.
+
+**One-time setup** (Debian/Ubuntu):
+
+1. Install Docker Engine and the Compose plugin by following <https://docs.docker.com/engine/install/>.
+2. Let your user run Docker without sudo, then log out and back in:
+   ```sh
+   sudo usermod -aG docker $USER
+   ```
+3. Clone the repo. The vserver needs an SSH key that GitHub accepts:
+   ```sh
+   git clone git@github.com:emptemp/courier.git
+   cd courier
+   ```
+
+**Install (start):**
+
+```sh
+docker compose up -d --build
+docker compose ps        # STATUS shows "healthy" after a few seconds
+```
+
+**Open it from your computer:** run this in a terminal and leave it open:
+
+```sh
+ssh -N -L 8765:127.0.0.1:8765 <user>@<vserver>
+```
+
+Then open **http://127.0.0.1:8765/** in your browser. The port numbers must match, as in the gotchas above.
+
+**Logs:** `docker compose logs -f`
+
+**Update:**
+
+```sh
+git pull
+docker compose up -d --build
+```
+
+**Remove:**
+
+```sh
+docker compose down --rmi all
+```
+
+This removes the container and the image. Parcel data lives in the browser (the CSV file or localStorage), not on the server, so nothing is lost. To delete the code as well, run `cd .. && rm -rf courier`.
+
 ## How it works
 
 ```
