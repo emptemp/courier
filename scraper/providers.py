@@ -3,7 +3,7 @@
 Each carrier's raw lookup is turned into one shared summary shape, so the page
 never needs carrier-specific fields. To add a carrier: write a ``summarise_*``
 function that returns ``_summary(...)``, then register a ``Carrier`` in ``CARRIERS``.
-Carriers so far: Austrian Post (``post.at``), DHL Paket Germany (``dhl.de``) and DPD Austria (``dpd.at``).
+Carriers so far: Austrian Post (``post.at``), DHL Paket Germany (``dhl.de``), DHL Freight (``dhl.com``) and DPD Austria (``dpd.at``).
 
 Summary fields (all strings unless noted):
 
@@ -618,6 +618,16 @@ def _lookup_dhl(tracking_number: str) -> dict[str, Any]:
     return summarise_dhl(result)
 
 
+def _lookup_dhl_freight(tracking_number: str) -> dict[str, Any]:
+    # No working lookup yet. dhl.com's public tracking endpoints answer "Your tracking attempt
+    # has been blocked", and DHL's Unified Tracking API needs a DHL-API-Key. Until one of those
+    # is available, the lane shows this message on every refresh, as DHL Paket does.
+    raise CarrierError(
+        "DHL Freight lookups are not available yet: dhl.com blocks requests from this server "
+        "and DHL's tracking API needs an API key."
+    )
+
+
 def _lookup_dpd(tracking_number: str, postcode: str | None = None) -> dict[str, Any]:
     try:
         result = dpd_tracker.track(tracking_number, postcode=postcode or None)
@@ -660,6 +670,21 @@ DHL_DE = Carrier(
     example="00340000000000000000",
 )
 
+# DHL Freight (road freight, dhl.com). Two number forms were seen: "FRT-" plus 9 digits, and
+# "XXX-XX-" plus 7 digits. The pattern is our guess at both; loosen it if DHL uses other forms.
+DHL_FREIGHT_NUMBER_PATTERN = r"^[A-Za-z]{3}(-[A-Za-z]{2})?-[0-9]{7,9}$"
+
+DHL_FREIGHT = Carrier(
+    id="dhl.com",
+    website="https://www.dhl.com/at-de/",
+    icon="dhl.png",                           # the same DHL logo as DHL Paket
+    name="DHL Freight",
+    number_pattern=DHL_FREIGHT_NUMBER_PATTERN,
+    lookup=_lookup_dhl_freight,
+    tracking_url="https://www.dhl.com/at-de/home/sendungsverfolgung.html?tracking-id={number}",
+    example="FRT-000000000",
+)
+
 DPD_AT = Carrier(
     id="dpd.at",
     website="https://www.dpd.at/",
@@ -685,4 +710,4 @@ YANWEN = Carrier(
     example="UL100000001YP",
 )
 
-CARRIERS: dict[str, Carrier] = {carrier.id: carrier for carrier in (POST_AT, DHL_DE, DPD_AT, YANWEN)}
+CARRIERS: dict[str, Carrier] = {carrier.id: carrier for carrier in (POST_AT, DHL_DE, DHL_FREIGHT, DPD_AT, YANWEN)}

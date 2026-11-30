@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import re
 import tempfile
 import threading
 import unittest
@@ -286,11 +287,12 @@ class HttpTests(unittest.TestCase):
         status, _, body = self.get("/api/carriers")
         self.assertEqual(status, 200)
         data = json.loads(body)
-        self.assertEqual([c["id"] for c in data], ["post.at", "dhl.de", "dpd.at", "yw56.com.cn"])
+        self.assertEqual([c["id"] for c in data], ["post.at", "dhl.de", "dhl.com", "dpd.at", "yw56.com.cn"])
         self.assertEqual(data[0]["name"], "Austrian Post")
         self.assertEqual(data[1]["name"], "DHL Paket")
-        self.assertEqual(data[2]["name"], "DPD Austria")
-        self.assertEqual(data[3]["name"], "Yanwen")
+        self.assertEqual(data[2]["name"], "DHL Freight")
+        self.assertEqual(data[3]["name"], "DPD Austria")
+        self.assertEqual(data[4]["name"], "Yanwen")
         self.assertTrue(all(c["example"] for c in data))
 
     def test_carriers_endpoint_has_tracking_links(self):
@@ -304,6 +306,10 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(
             links["dhl.de"].replace("{number}", "00340412345678901234"),
             "https://www.dhl.de/de/privatkunden/pakete-empfangen/verfolgen.html?piececode=00340412345678901234",
+        )
+        self.assertEqual(
+            links["dhl.com"].replace("{number}", "FRT-000000000"),
+            "https://www.dhl.com/at-de/home/sendungsverfolgung.html?tracking-id=FRT-000000000",
         )
         # DPD has no per-parcel URL, so the link is the page itself.
         self.assertEqual(links["dpd.at"], "https://www.mydpd.at/webpaket")
@@ -345,7 +351,10 @@ class HttpTests(unittest.TestCase):
         status, _, body = self.get("/api/carriers")
         self.assertEqual(status, 200)
         flags = {c["id"]: c["accepts_postcode"] for c in json.loads(body)}
-        self.assertEqual(flags, {"post.at": False, "dhl.de": False, "dpd.at": True, "yw56.com.cn": False})
+        self.assertEqual(
+            flags,
+            {"post.at": False, "dhl.de": False, "dhl.com": False, "dpd.at": True, "yw56.com.cn": False},
+        )
 
     def test_postcode_reaches_a_carrier_that_takes_one(self):
         seen = []
@@ -371,6 +380,21 @@ class HttpTests(unittest.TestCase):
         status, _, body = self.get("/api/track?carrier=dpd.at&number=08000000000014&postcode=80")
         self.assertEqual(status, 400)
         self.assertIn("four digits", json.loads(body)["error"])
+
+    def test_dhl_freight_number_forms_are_accepted(self):
+        # Both forms given for the same parcel, plus the example, must pass the carrier's pattern.
+        for number in ["FRT-123456789", "VIE-DL-1234567", "FRT-000000000"]:
+            with self.subTest(number=number):
+                self.assertIsNotNone(re.search(CARRIERS["dhl.com"].number_pattern, number))
+        for number in ["FRT123456789", "FRT-123456", "VIE-DL-123456", "RR123456789AT"]:
+            with self.subTest(number=number):
+                self.assertIsNone(re.search(CARRIERS["dhl.com"].number_pattern, number))
+
+    def test_dhl_freight_reports_that_lookup_is_unavailable(self):
+        # No lookup works yet, so the service answers 502 with the reason, and no network is used.
+        status, _, body = self.get("/api/track?carrier=dhl.com&number=FRT-123456789")
+        self.assertEqual(status, 502)
+        self.assertIn("not available yet", json.loads(body)["error"])
 
     def test_unknown_carrier_is_rejected_without_lookup(self):
         self.fake_lookup(lambda n: {})

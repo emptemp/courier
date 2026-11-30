@@ -23,6 +23,7 @@ A self-hosted dashboard for tracking 5–10 parcels. Each parcel gets a lane wit
 | Austrian Post (post.at) | Works. Uses post.at's unofficial API. |
 | DPD Austria (dpd.at) | Works. Sender and recipient need the postcode. Status partly verified. |
 | DHL Paket Germany (dhl.de) | **Not working** on the VM or the vserver (DHL's bot protection). Waiting for an API key or another solution. |
+| DHL Freight (dhl.com) | **Not working.** dhl.com blocks lookups from the server, and DHL's tracking API needs an API key. Added so the parcel can be saved; the lane shows the reason. |
 | Yanwen (yw56.com.cn) | Works through headless Chromium, which must be installed on the server. |
 
 ## Screenshots
@@ -247,6 +248,7 @@ To delete the list too, run `docker compose down -v`. This cannot be undone, so 
 ## Known issues
 
 - **DHL is not working, on the VM or the vserver.** DHL's bot protection rejects our requests, so `/api/track?carrier=dhl.de` returns 502. Waiting for an API key or another solution. The parser is built from DHL's app bundle, not from a live response, so its status mapping is a guess.
+- **DHL Freight (dhl.com) has no lookup yet.** Its tracking page answers "Your tracking attempt has been blocked" to our requests (HTTP 403), and DHL's Unified Tracking API (`https://api-eu.dhl.com/track/shipments`, header `DHL-API-Key`) answers 401 without a key. `/api/track?carrier=dhl.com` returns 502 with that reason. The number pattern is a guess from two example forms (`FRT-` plus 9 digits, and `XXX-XX-` plus 7 digits).
 - **DPD:**
   - The carrier link opens DPD's parcel page, not the parcel. Paste the number there.
   - Sender and recipient appear only when the postcode was entered when adding the parcel.
@@ -335,9 +337,9 @@ server.py ──► providers.py ──┬─► postat_tracker.py ──► htt
 ```
 
 - **Refresh:** every page load calls `/api/track` once per parcel, in parallel. The **Refresh status** button does the same. A failed lookup keeps the lane's last known data and shows the error.
-- **Add parcel:** the carrier comes from `/api/carriers`. The number pattern comes from the server (`^[A-Za-z0-9]{6,30}$` post.at, `^[0-9]{10,22}$` dhl.de, `^[0-9]{14,20}$` dpd.at, `^[A-Z]{2}[0-9]{9}[A-Z]{2}$` yw56.com.cn), so validation lives in one place. The input placeholder shows the carrier's `example`.
+- **Add parcel:** the carrier comes from `/api/carriers`. The number pattern comes from the server (`^[A-Za-z0-9]{6,30}$` post.at, `^[0-9]{10,22}$` dhl.de, `^[0-9]{14,20}$` dpd.at, `^[A-Z]{2}[0-9]{9}[A-Z]{2}$` yw56.com.cn, `^[A-Za-z]{3}(-[A-Za-z]{2})?-[0-9]{7,9}$` dhl.com), so validation lives in one place. The input placeholder shows the carrier's `example`.
 - **Postcode (optional, DPD only):** shown when the carrier has `accepts_postcode: true` (only dpd.at). Empty means no postcode: the parcel is tracked as before. A wrong postcode gives the same unknown details plus a warning in the lane. A correct one unlocks sender, recipient, the status detail and the full history. The page checks the postcode is four digits before saving. It cannot be edited once added.
-- **Lane layout:** name (click to type; saved on blur or Enter, Escape undoes; stored in the `label` column), then one carrier box: `icon` from `/api/carriers`, the carrier name and the tracking number, in one System 7 style box. The whole box is one link to the carrier's tracking page, opening in a new tab. Where `tracking_url` has `{number}` (post.at, dhl.de), the number goes into the link. Where it doesn't (dpd.at, yw56.com.cn), the user pastes the number. The `website` is not shown in the lane. The page hard-codes no carrier URL.
+- **Lane layout:** name (click to type; saved on blur or Enter, Escape undoes; stored in the `label` column), then one carrier box: `icon` from `/api/carriers`, the carrier name and the tracking number, in one System 7 style box. The whole box is one link to the carrier's tracking page, opening in a new tab. Where `tracking_url` has `{number}` (post.at, dhl.de, dhl.com), the number goes into the link. Where it doesn't (dpd.at, yw56.com.cn), the user pastes the number. The `website` is not shown in the lane. The page hard-codes no carrier URL.
 - **Sort order** (display only; the saved list keeps its own order): most bars first (furthest along, so a delivered parcel is at the top), then soonest expected delivery, then the rest. Problems and unchecked parcels go to the bottom.
 - **Summary contract** (`providers.summarise_*`): one dict with keys `carrier`, `carrier_name`, `tracking_number`, `found`, `retrieved_at`, `source_url`, `status`, `status_label`, `estimated_delivery` (YYYY-MM-DD), `sender`, `destination`, `last_event`, `last_location`, `last_event_time` (UTC ISO), `status_detail` (plain text), `events` (newest first, each `{time, text, location}`), `warnings`. `status_detail` and `events` are empty unless the carrier provides them; only dpd.at does, and only from a verified record.
 - **Normalised `status`:** one of `unknown`, `created`, `in_transit`, `out_for_delivery`, `ready_for_pickup`, `delivered`, `attention`, `exception`. `app.js` (`STATUS_VIEW`) maps each to a progress stage and colour. `status_label` holds the carrier's own wording and is shown instead when present.
@@ -373,7 +375,7 @@ From the project root, with the venv:
 
 Or from inside `scraper/`: `python -m unittest -v test_postat_tracker test_tracker_service`.
 
-Currently 206 tests. All are offline: the carrier lookup is stubbed, the DHL and DPD clients get a fake session, the Yanwen tests give the tracker a fake results page and never start a browser, and the HTTP tests run the real `TrackerServer` on a random port with a temporary database. `test_parcels_api.py` covers the store and the `/api/parcels` routes. The DHL fixtures are built from field names in DHL's app bundle, not a captured response. The DPD fixtures copy the shape of a live `parcel/search` response, with synthetic numbers and places. There is no automated front-end test. The UI logic was checked with a throwaway Playwright + Node harness outside the project, so any front-end change needs a manual browser check.
+Currently 208 tests. All are offline: the carrier lookup is stubbed, the DHL and DPD clients get a fake session, the Yanwen tests give the tracker a fake results page and never start a browser, and the HTTP tests run the real `TrackerServer` on a random port with a temporary database. `test_parcels_api.py` covers the store and the `/api/parcels` routes. The DHL fixtures are built from field names in DHL's app bundle, not a captured response. The DPD fixtures copy the shape of a live `parcel/search` response, with synthetic numbers and places. There is no automated front-end test. The UI logic was checked with a throwaway Playwright + Node harness outside the project, so any front-end change needs a manual browser check.
 
 ## Adding a carrier
 
