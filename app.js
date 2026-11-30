@@ -45,6 +45,14 @@ const TRASH_SVG = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" s
   stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
   <path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>`;
 
+const COPY_SVG = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+  stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <rect x="9" y="9" width="12" height="12" rx="1"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>`;
+
+const PEN_SVG = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+  stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/><path d="M14.5 5.5l3 3"/></svg>`;
+
 /* ───────────────────────── state ───────────────────────── */
 
 const state = {
@@ -380,6 +388,9 @@ function carrierName(id) {
   return state.carriers.get(id)?.name || id || 'Carrier not set';
 }
 
+/** The parcel the Add/Edit dialog is editing, or null when it is adding one. */
+let editingNumber = null;
+
 async function addParcel() {
   const form = document.getElementById('addForm');
   const data = new FormData(form);
@@ -475,6 +486,18 @@ function trashIcon() {
   return t.content.firstElementChild;
 }
 
+function copyIcon() {
+  const t = document.createElement('template');
+  t.innerHTML = COPY_SVG.trim();
+  return t.content.firstElementChild;
+}
+
+function penIcon() {
+  const t = document.createElement('template');
+  t.innerHTML = PEN_SVG.trim();
+  return t.content.firstElementChild;
+}
+
 function progressNode(stage) {
   return h('ol', { class: 'progress', 'aria-label': 'Delivery progress' },
     STAGE_LABELS.map((label, i) => h('li', { class: i < stage ? 'done' : '', title: label })));
@@ -501,10 +524,29 @@ function titleInput(p) {
 }
 
 /**
+ * Copy the parcel's tracking number to the clipboard. The button shows "Copied" for a moment.
+ * If the browser refuses (no clipboard access), the notice bar says so.
+ */
+async function copyTrackingNumber(num, btn) {
+  try {
+    await navigator.clipboard.writeText(num);
+    btn.classList.add('copied');
+    btn.title = 'Copied';
+    setTimeout(() => {
+      btn.classList.remove('copied');
+      btn.title = `Copy tracking number ${num}`;
+    }, 1200);
+  } catch {
+    state.info = `Could not copy ${num}. Select the number and copy it by hand.`;
+    renderAll();
+  }
+}
+
+/**
  * The carrier's logo, name and the parcel number, as one box that is one link to the carrier's
  * tracking page. Where the carrier takes the number in its URL ({number} in tracking_url), the
  * number goes into the link; otherwise the link opens the carrier's tracking page and the number
- * is shown to be pasted there.
+ * is shown to be pasted there (the copy button in the actions column copies it).
  */
 function carrierNode(p) {
   const carrier = state.carriers.get(p.carrier);
@@ -524,6 +566,28 @@ function carrierNode(p) {
   return h('a', {
     class: 'carrier-card carrier-link', href, target: '_blank', rel: 'noopener noreferrer', title,
   }, [logo, text, h('span', { class: 'carrier-arrow', 'aria-hidden': 'true' }, '↗')]);
+}
+
+/** The row's action buttons: edit, copy the tracking number, delete. */
+function actionButtons(p) {
+  const num = p.tracking_number;
+  const name = p.label || num;
+  const pen = h('button', {
+    class: 'icon-btn', type: 'button', title: 'Edit parcel',
+    'aria-label': `Edit ${name}`,
+    onclick: () => openEditDialog(num),
+  }, penIcon());
+  const copy = h('button', {
+    class: 'icon-btn copy-btn', type: 'button', title: `Copy tracking number ${num}`,
+    'aria-label': `Copy tracking number ${num}`,
+    onclick: e => copyTrackingNumber(num, e.currentTarget),
+  }, copyIcon());
+  const bin = h('button', {
+    class: 'icon-btn', type: 'button', title: 'Delete parcel',
+    'aria-label': `Delete ${name}`,
+    onclick: () => deleteParcel(num),
+  }, trashIcon());
+  return [pen, copy, bin];
 }
 
 /** The carrier's full event history, newest first, folded away. Shown only when the carrier gave one. */
@@ -572,12 +636,7 @@ function laneNode(p) {
       h('div', {}, [h('span', { class: 'muted' }, 'From '), p.sender || '—']),
       h('div', {}, [h('span', { class: 'muted' }, 'To '), p.destination || '—']),
     ]),
-    h('div', { class: 'cell cell-actions' },
-      h('button', {
-        class: 'icon-btn', type: 'button', title: 'Delete parcel',
-        'aria-label': `Delete ${p.label || num}`,
-        onclick: () => deleteParcel(num),
-      }, trashIcon())),
+    h('div', { class: 'cell cell-actions' }, actionButtons(p)),
   ]);
 }
 
@@ -691,14 +750,81 @@ function openStorage() {
   $('storageDialog').showModal();
 }
 
-function openAddDialog() {
+/**
+ * The Add/Edit parcel dialog. With no parcel it adds one. With a parcel it edits that one: the
+ * carrier, tracking number and postcode are shown greyed out (the server keeps them fixed), and
+ * the nickname, sender and destination can be changed.
+ */
+function openParcelDialog(p) {
+  editingNumber = p ? p.tracking_number : null;
+  const editing = Boolean(p);
   $('addError').textContent = '';
   if (state.carriers.size === 0) {
     $('addError').textContent = `The tracker service isn't running. ${SERVICE_HELP}.`;
   }
   renderCarrierOptions();
+  fillParcelForm(p);
+  renderNumberPlaceholder();
+  renderPostcodeField();
+  $('addTitleText').textContent = editing ? 'Edit parcel' : 'Add parcel';
+  $('addSubmit').textContent = editing ? 'Save' : 'Add parcel';
+  $('editHint').hidden = !editing;
   $('addDialog').showModal();
-  $('addForm').elements.tracking_number.focus();
+  const form = $('addForm').elements;
+  (editing ? form.label : form.tracking_number).focus();
+}
+
+function openAddDialog() {
+  openParcelDialog(null);
+}
+
+function openEditDialog(num) {
+  const p = state.parcels.find(x => x.tracking_number === num);
+  if (p) openParcelDialog(p);
+}
+
+/** Put a parcel's values in the dialog (or clear it, for a new parcel). */
+function fillParcelForm(p) {
+  const f = $('addForm').elements;
+  f.carrier.value = p?.carrier || f.carrier.value;   // a new parcel keeps the carrier chosen last time
+  f.tracking_number.value = p?.tracking_number || '';
+  f.postcode.value = p?.postcode || '';
+  f.label.value = p?.label || '';
+  f.sender.value = p?.sender || '';
+  f.destination.value = p?.destination || '';
+  for (const field of [f.carrier, f.tracking_number, f.postcode]) field.disabled = Boolean(p);
+}
+
+/** Save the nickname, sender and destination of the parcel being edited. Only changed fields are sent. */
+async function saveEdit() {
+  const form = $('addForm');
+  const data = new FormData(form);
+  const err = $('addError');
+  err.textContent = '';
+
+  const p = state.parcels.find(x => x.tracking_number === editingNumber);
+  if (!p) {
+    err.textContent = 'That parcel is no longer in the list.';
+    return;
+  }
+  const changed = {};
+  for (const col of ['label', 'sender', 'destination']) {
+    const now = clean(data.get(col));
+    if (now !== clean(p[col])) changed[col] = now;
+  }
+  if (Object.keys(changed).length) {
+    try {
+      await api(`parcels/${encodeURIComponent(p.tracking_number)}`, { method: 'PATCH', body: changed });
+    } catch (e) {
+      err.textContent = describeError(e);   // the change stays in the dialog so it can be saved again
+      return;
+    }
+    Object.assign(p, changed);
+  }
+  editingNumber = null;
+  $('addDialog').close();
+  state.saveError = '';
+  renderAll();
 }
 
 /** Run an async UI action; show a message for real errors and ignore user-cancelled pickers. */
@@ -735,7 +861,7 @@ function bindEvents() {
   $('addBtn').addEventListener('click', openAddDialog);
   $('storageBtn').addEventListener('click', openStorage);
 
-  $('addForm').addEventListener('submit', e => { e.preventDefault(); run(addParcel); });
+  $('addForm').addEventListener('submit', e => { e.preventDefault(); run(editingNumber ? saveEdit : addParcel); });
   $('carrierSelect').addEventListener('change', () => { renderNumberPlaceholder(); renderPostcodeField(); });
 
   document.querySelectorAll('[data-close]').forEach(b =>

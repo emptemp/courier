@@ -25,7 +25,7 @@
   --font-ui: Chicago, Geneva, "Lucida Grande", Verdana, "DejaVu Sans", sans-serif;
   --font-mono: Monaco, "Courier New", "DejaVu Sans Mono", monospace;
 
-  --cols: minmax(180px, 1.1fr) minmax(240px, 1.7fr) minmax(110px, 0.8fr) minmax(170px, 1.2fr) 36px;
+  --cols: minmax(180px, 1.1fr) minmax(240px, 1.7fr) minmax(110px, 0.8fr) minmax(170px, 1.2fr) 100px;
 }
 
 /* ---------- Base ---------- */
@@ -218,7 +218,7 @@ main.wrap { padding-top: 12px; padding-bottom: 32px; }   /* .wrap sets the side 
 
 .lane > .cell { min-width: 0; padding: 6px 8px; overflow-wrap: anywhere; }
 .lane > .cell + .cell { border-left: 1px dotted var(--shade); }
-.cell-actions { display: flex; justify-content: flex-end; padding: 4px 5px; }
+.cell-actions { display: flex; justify-content: flex-end; gap: 4px; padding: 4px 5px; }
 
 /* Parcel name: looks like text, shows its edge on hover and focus. The selector is
    scoped to .lane so it beats the global input[type="text"] rule. */
@@ -250,6 +250,12 @@ main.wrap { padding-top: 12px; padding-bottom: 32px; }   /* .wrap sets the side 
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--muted);
+}
+
+/* Shown after a copy, for a moment: inverted, like a pressed or hovered item. */
+.copy-btn.copied {
+  color: var(--paper);
+  background-color: var(--ink);
 }
 
 /* The carrier and the parcel number as one raised box: logo, carrier name and number, and the whole box
@@ -434,6 +440,13 @@ select {
   border: 1px solid var(--ink);
   border-radius: 0;
   box-shadow: inset 1px 1px 0 var(--shade);
+}
+input:disabled,
+select:disabled {
+  color: var(--shade);
+  background: var(--face);
+  border-color: var(--shade);
+  box-shadow: none;
 }
 select {
   appearance: none;
